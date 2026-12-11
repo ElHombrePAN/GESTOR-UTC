@@ -1,0 +1,6 @@
+{
+  "name": "Gestor UTC · Demo Operativa",
+  "description": "Demo operativa del Gestor de Onboarding, Asistencia, Postventa e Incidencias UTC con sincronización de sala y perfiles por rol.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

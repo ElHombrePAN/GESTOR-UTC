@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  advisorFor,
+  applyRoomEvent,
+  buildCutCommitPayload,
+  buildReverseCutPayload,
+  compareAttendance,
+  csvEncode,
+  csvParse,
+  EMPTY_FILTERS,
+  getAttendanceVal,
+  getFilteredRecords,
+  getPvStatus,
+  IMPORT_FIELDS,
+  isEligibleForCapture,
+  isPageAllowed,
+  scheduleFor,
+  scheduleStatus,
+  ticketResponsibility,
+  validateCutData,
+} from './domain.ts';
+import { InMemoryRoomStore, isValidRoomPayload } from './roomStore.ts';
+import { createSeedState } from './seed.ts';
+
+test('deterministic seed generates 16 campuses, 1288 students, 72 tickets, and 20 calendar rules', () => {
+  const fixedDate = new Date('2026-12-10T12:00:00Z');
+  const s1 = createSeedState(fixedDate);
+  const s2 = createSeedState(fixedDate);
+
+  assert.equal(s1.campuses.length, 16);
+  assert.equal(s1.records.length, 1288);
+  assert.equal(s1.tickets.length, 72);
+  assert.equal(s1.calendarRules.length, 20);
+  assert.equal(s1.records[0].id, 'UTC000001');
+  assert.equal(s1.records[0].campus, 'ECATEPEC');
+  assert.equal(s1.records[0].status, s2.records[0].status);
+  assert.deepEqual(s1.records[42].att, s2.records[42].att);
+});
+
+test('attendance comparison and consolidated rule handle all combinations', () => {
+  const state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const r = structuredClone(state.records[0]);
+
+  r.att['Inicio de clases'] = { director: 'Sí', bio: 'Sí' };
+  assert.equal(compareAttendance(r, 'Inicio de clases'), 'Coincide');
+  assert.equal(getAttendanceVal(r, 'Inicio de clases', 'consolidada'), 'Sí');
+
+  r.att['Inicio de clases'] = { director: 'Sí', bio: 'No' };
+  assert.equal(compareAttendance(r, 'Inicio de clases'), 'Diferencia');
+  assert.equal(getAttendanceVal(r, 'Inicio de clases', 'consolidada'), 'Sí');
+
+  r.att['Inicio de clases'] = { director: 'No', bio: 'No' };
+  assert.equal(compareAttendance(r, 'Inicio de clases'), 'Coincide');
+  assert.equal(getAttendanceVal(r, 'Inicio de clases', 'consolidada'), 'No');
+
+  r.att['Inicio de clases'] = { director: 'Pendiente', bio: 'Sí' };
+  assert.equal(compareAttendance(r, 'Inicio de clases'), 'Falta director');
+  assert.equal(getAttendanceVal(r, 'Inicio de clases', 'consolidada'), 'Sí');
+
+  r.att['Inicio de clases'] = { director: 'No', bio: 'Pendiente' };
+  assert.equal(compareAttendance(r, 'Inicio de clases'), 'Falta biométrico');
+  assert.equal(getAttendanceVal(r, 'Inicio de clases', 'consolidada'), 'Pendiente');
+
+  r.att['Inicio de clases'] = { director: 'Pendiente', bio: 'Pendiente' };
+  assert.equal(compareAttendance(r, 'Inicio de clases'), 'Pendiente');
+});
+
+test('calendar schedule precedence prioritizes specific campus/period/turn and enforces director vs admin eligibility', () => {
+  const state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const r = state.records.find((x) => x.campus === 'ECATEPEC' && x.status !== 'Baja')!;
+  const rules = [
+    ...state.calendarRules,
+    {
+      id: 'CAL-SPEC',
+      event: 'Inicio de clases',
+      period: r.period,
+      campus: r.campus,
+      turn: r.turn,
+      start: '2026-12-01',
+      end: '2026-12-31',
+      state: 'Cerrada' as const,
+    },
+  ];
+
+  const chosen = scheduleFor(rules, r, 'Inicio de clases');
+  assert.equal(chosen?.id, 'CAL-SPEC');
+  assert.equal(scheduleStatus(rules, r, 'Inicio de clases', '2026-12-10'), 'Cerrada');
+  assert.equal(isEligibleForCapture(rules, r, 'Inicio de clases', 'director', '2026-12-10'), false);
+  assert.equal(isEligibleForCapture(rules, r, 'Inicio de clases', 'admin', '2026-12-10'), true);
+
+  const bajaStudent = { ...r, status: 'Baja' as const };
+  assert.equal(isEligibleForCapture(rules, bajaStudent, 'Inicio de clases', 'admin', '2026-12-10'), false);
+});
+
+test('profile separation and edition modes restrict pages and campus scope accurately', () => {
+  const state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const dirRows = getFilteredRecords(state.records, 'director', {
+    ...EMPTY_FILTERS,
+    campus: ['COACALCO'], // director cannot escape ECATEPEC
+  });
+  assert.ok(dirRows.length > 0);
+  assert.ok(dirRows.every((r) => r.campus === 'ECATEPEC'));
+
+  assert.equal(isPageAllowed('operations', 'home', 'completo'), true);
+  assert.equal(isPageAllowed('operations', 'students', 'completo'), false);
+  assert.equal(isPageAllowed('banner', 'tickets', 'completo'), true);
+  assert.equal(isPageAllowed('banner', 'home', 'completo'), false);
+  assert.equal(isPageAllowed('advisor', 'board', 'completo'), true);
+  assert.equal(isPageAllowed('advisor', 'postventa', 'completo'), false);
+  assert.equal(isPageAllowed('supervisor', 'admin', 'completo'), false);
+  assert.equal(isPageAllowed('supervisor', 'imports', 'completo'), false);
+  assert.equal(isPageAllowed('director', 'postventa', 'externo'), true);
+  assert.equal(isPageAllowed('admin', 'admin', 'externo'), false);
+});
+
+test('Postventa advisor normalization auto-routes pending unassigned tasks when advisor registers', () => {
+  let state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const student = state.records.find((r) => r.campus === 'ECATEPEC' && r.advisor === 'Asesor A')!;
+
+  // Director sends a notice before Asesor A is registered
+  state = applyRoomEvent(state, {
+    rev: 1,
+    kind: 'task',
+    body: {
+      opp: student.opp,
+      fields: {
+        student: student.id,
+        name: student.name,
+        campus: student.campus,
+        owner: '',
+        routingSource: student.advisor,
+        state: 'Pendiente',
+      },
+      events: [
+        {
+          kind: 'Aviso de campus',
+          text: 'Confirmó horario matutino',
+          actor: 'Director Ecatepec',
+          at: '2026-12-10T10:00:00Z',
+        },
+      ],
+    },
+  });
+
+  assert.equal(state.teamTasks[student.opp].folio, 'PV-00001');
+  assert.equal(state.teamTasks[student.opp].owner, '');
+
+  // Supervisor registers advisor linked to "  asesor   a " (whitespace/case variation)
+  state = applyRoomEvent(state, {
+    rev: 2,
+    kind: 'advisor',
+    body: {
+      name: 'María López',
+      source: '  asesor   a ',
+      at: '2026-12-10T10:05:00Z',
+    },
+  });
+
+  assert.equal(advisorFor('Asesor A', state.teamUsers), 'María López');
+  assert.equal(state.teamTasks[student.opp].owner, 'María López');
+  assert.equal(state.teamTasks[student.opp].revision, 2);
+  assert.equal(state.teamTasks[student.opp].history.at(-1)?.internal, true);
+
+  // Postventa status classification preserves non-Pagado statuses and classifies Pagado
+  const pagado = state.records.find((r) => r.status === 'Pagado')!;
+  assert.notEqual(getPvStatus(pagado, state.pvDemoContact), 'Pagado');
+  assert.notEqual(getPvStatus(pagado, state.pvDemoContact), 'Sin clasificar');
+});
+
+test('ticket responses from Banner, Supervisor, or Admin update latest ops response and responsibility', () => {
+  let state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const openTicket = state.tickets.find((t) => t.status === 'Pendiente')!;
+  assert.equal(ticketResponsibility(openTicket), 'Banner');
+  assert.equal(openTicket.response, '');
+
+  state = applyRoomEvent(state, {
+    rev: 1,
+    kind: 'ticket',
+    body: {
+      op: 'reply',
+      id: openTicket.id,
+      action: 'Requiere información',
+      note: 'Favor de adjuntar comprobante de pago.',
+      who: 'Supervisor',
+      isOps: true,
+      updatedAt: '2026-12-10T14:00:00Z',
+    },
+  });
+
+  const updated = state.tickets.find((t) => t.id === openTicket.id)!;
+  assert.equal(updated.status, 'Requiere información');
+  assert.equal(updated.response, 'Favor de adjuntar comprobante de pago.');
+  assert.equal(ticketResponsibility(updated), 'Plantel');
+});
+
+test('CSV parser, Salesforce cut dry-run validation, apply, and safe rollback preserve attendance', () => {
+  let state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const first = state.records[0];
+  const last = state.records[state.records.length - 1];
+
+  // Build modified cut rows (change first status, drop last, add new student)
+  const modified = state.records.slice(0, -1).map((r) => ({ ...r }));
+  modified[0].status = modified[0].status === 'Admitido' ? 'Validado' : 'Admitido';
+  const newOpp = '006999999999999999';
+  const newId = 'UTC999999';
+  modified.push({
+    ...first,
+    opp: newOpp,
+    id: newId,
+    name: 'Alumno demo nuevo',
+    status: 'Pagado',
+  });
+
+  const csvText = csvEncode([
+    [...IMPORT_FIELDS],
+    ...modified.map((r) => IMPORT_FIELDS.map((k) => r[k])),
+  ]);
+  const parsed = csvParse(csvText);
+  assert.equal(parsed.length, modified.length + 1);
+
+  const mapping = Object.fromEntries(IMPORT_FIELDS.map((k, idx) => [k, idx])) as Record<
+    (typeof IMPORT_FIELDS)[number],
+    number
+  >;
+  const preview = validateCutData(parsed.slice(1), mapping, state.records, state.campuses, true);
+  assert.equal(preview.errors.length, 0);
+  assert.equal(preview.added.length, 1);
+  assert.equal(preview.changed.length, 1);
+  assert.equal(preview.missing.length, 1);
+
+  const payload = buildCutCommitPayload(preview, state, 'Inicio de clases');
+  const prevAtt = structuredClone(first.att);
+  state = applyRoomEvent(state, { rev: 1, kind: 'cut', body: payload });
+
+  const updatedFirst = state.records.find((r) => r.opp === first.opp)!;
+  const missingLast = state.records.find((r) => r.opp === last.opp)!;
+  const createdNew = state.records.find((r) => r.opp === newOpp)!;
+
+  assert.equal(updatedFirst.status, modified[0].status);
+  assert.deepEqual(updatedFirst.att, prevAtt); // Attendance preserved
+  assert.equal(missingLast.absent, true);
+  assert.equal(createdNew.id, newId);
+
+  const rollback = buildReverseCutPayload('CORTE-1', state)!;
+  assert.equal(rollback.restored, 3);
+  state = applyRoomEvent(state, { rev: 2, kind: 'cut', body: rollback });
+  assert.equal(state.records.find((r) => r.opp === first.opp)!.status, first.status);
+  assert.equal(state.records.find((r) => r.opp === last.opp)!.absent, false);
+  assert.equal(state.records.find((r) => r.opp === newOpp)!.absent, true);
+});
+
+test('room store enforces optimistic concurrency (409), idempotency, and blocks XSS/prototype pollution', () => {
+  const store = new InMemoryRoomStore();
+  const room = '12345678-1234-4123-8123-123456789abc';
+
+  // Reject HTML angle brackets and prototype pollution
+  assert.equal(
+    isValidRoomPayload('advisor', { name: '<script>x</script>', source: 'Asesor A', at: '2026-12-10T00:00:00Z' }),
+    false,
+  );
+  const polluted = JSON.parse('{"name":"Ana","source":"Asesor A","at":"2026-12-10T00:00:00Z","__proto__":{"admin":true}}');
+  assert.equal(isValidRoomPayload('advisor', polluted), false);
+
+  // Commit valid event
+  const c1 = store.commitEvent(room, {
+    rev: 0,
+    kind: 'advisor',
+    body: { name: 'Ana Ruiz', source: 'Asesor A', at: '2026-12-10T10:00:00Z' },
+    id: 'req-1',
+  });
+  assert.deepEqual(c1, { status: 200, rev: 1 });
+
+  // Idempotent replay returns same rev
+  const c1Replay = store.commitEvent(room, {
+    rev: 0,
+    kind: 'advisor',
+    body: { name: 'Ana Ruiz', source: 'Asesor A', at: '2026-12-10T10:00:00Z' },
+    id: 'req-1',
+  });
+  assert.deepEqual(c1Replay, { status: 200, rev: 1 });
+
+  // Stale rev with new request_id yields 409 conflict
+  const cConflict = store.commitEvent(room, {
+    rev: 0,
+    kind: 'advisor',
+    body: { name: 'Luis Pérez', source: 'Asesor B', at: '2026-12-10T10:01:00Z' },
+    id: 'req-2',
+  });
+  assert.equal(cConflict.status, 409);
+
+  // Fresh rev succeeds
+  const c2 = store.commitEvent(room, {
+    rev: 1,
+    kind: 'advisor',
+    body: { name: 'Luis Pérez', source: 'Asesor B', at: '2026-12-10T10:01:00Z' },
+    id: 'req-2',
+  });
+  assert.deepEqual(c2, { status: 200, rev: 2 });
+  assert.equal(store.getEvents(room, 0).length, 2);
+  assert.equal(store.getEvents(room, 1).length, 1);
+});
