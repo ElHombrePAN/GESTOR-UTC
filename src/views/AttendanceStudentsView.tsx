@@ -32,17 +32,24 @@ import type {
 } from '../lib/types.ts';
 import { CampusRankingTable, SourceMetricStrip } from './HomeViews.tsx';
 
-const ATT_FILTER_LABELS: Array<[AttendanceQuickFilter, string]> = [
+const PRIMARY_ATT_FILTERS: Array<[AttendanceQuickFilter, string]> = [
   ['Todos', 'Todos'],
-  ['Sí', 'Sí asistió'],
+  ['Sí', 'Asistió'],
   ['No', 'No asistió'],
   ['Pendiente', 'Sin registro'],
-  ['Sin confirmar', 'Sin confirmar (No + pendiente)'],
-  ['Discrepancias', 'Discrepancias'],
-  ['Falta director', 'Falta director'],
-  ['Falta biométrico', 'Falta biométrico'],
-  ['Coincide', 'Coincidencias'],
 ];
+
+const AUDIT_ATT_FILTERS: Array<[AttendanceQuickFilter, string]> = [
+  ['Sin confirmar', 'Sin confirmar (No + pendiente)'],
+  ['Discrepancias', 'Discrepancias (Sí / No)'],
+  ['Falta director', 'Falta captura director'],
+  ['Falta biométrico', 'Falta biométrico'],
+  ['Coincide', 'Coincidencias entre fuentes'],
+];
+
+const AUDIT_FILTER_KEYS = new Set<AttendanceQuickFilter>(
+  AUDIT_ATT_FILTERS.map(([k]) => k),
+);
 
 export function StudentTableSection({
   rows,
@@ -101,63 +108,112 @@ export function StudentTableSection({
   const pageSlice = matched.slice(safePage * 12, safePage * 12 + 12);
   const singleMatch = query.trim() && matched.length === 1 ? matched[0] : null;
 
+  const queryFilteredRows = query.trim()
+    ? rows.filter((r) => studentMatchesFilters(r, ev, source, 'Todos', query))
+    : rows;
+
+  const countForFilter = (f: AttendanceQuickFilter) =>
+    queryFilteredRows.filter((r) => studentMatchesFilters(r, ev, source, f, '')).length;
+
+  const isAuditActive = AUDIT_FILTER_KEYS.has(attFilter);
+  const hasActiveFilter = Boolean(query.trim() || attFilter !== 'Todos');
+
   return (
     <div>
-      <div className="relative">
-        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
-        <input
-          ref={searchRef}
-          type="text"
-          value={query}
-          onChange={(e) => {
-            onQueryChange(e.target.value);
-            onPageChange(0);
-          }}
-          placeholder="Buscar por matrícula, nombre o programa…"
-          aria-label="Buscar por matrícula, nombre o programa"
-          className="w-full rounded-[8px] border border-[#d8e1e9] bg-white py-2.5 pr-9 pl-9 text-[13.5px] text-[#13283d]"
-        />
-        {query && (
-          <button
-            type="button"
-            onClick={() => {
-              onQueryChange('');
+      {/* Unified compact filter toolbar */}
+      <div className="mb-3.5 flex flex-col gap-2.5 rounded-[10px] border border-[#e6edf4] bg-[#f8fafd] p-2.5 xl:flex-row xl:items-center">
+        {/* Search input */}
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
+          <input
+            ref={searchRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              onQueryChange(e.target.value);
               onPageChange(0);
-              searchRef.current?.focus();
             }}
-            aria-label="Limpiar búsqueda"
-            className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
+            placeholder="Buscar por matrícula, nombre o programa…"
+            aria-label="Buscar por matrícula, nombre o programa"
+            className="w-full rounded-[8px] border border-[#d8e1e9] bg-white py-1.5 pr-8 pl-9 text-[13px] text-[#13283d] placeholder:text-[#7a8fa6]"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                onQueryChange('');
+                onPageChange(0);
+                searchRef.current?.focus();
+              }}
+              aria-label="Limpiar búsqueda"
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
 
-      <div className="my-3 flex flex-wrap items-center gap-2 text-[12px]">
-        <span className="text-[#5f7286]">
-          Filtro de asistencia según fuente seleccionada · comparación independiente
-        </span>
-        <div className="flex flex-wrap gap-1.5">
-          {ATT_FILTER_LABELS.map(([key, label]) => {
+        {/* Primary attendance segmented control */}
+        <div
+          role="group"
+          aria-label="Filtro rápido de asistencia"
+          className="inline-flex flex-wrap items-center gap-0.5 rounded-[8px] bg-[#eaf0f6] p-0.5"
+        >
+          {PRIMARY_ATT_FILTERS.map(([key, label]) => {
             const on = attFilter === key;
+            const cnt = countForFilter(key);
             return (
               <button
                 key={key}
                 type="button"
+                aria-pressed={on}
                 onClick={() => {
                   onAttFilterChange(key);
                   onPageChange(0);
                 }}
-                className={`rounded-[7px] border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[12px] font-semibold transition-colors whitespace-nowrap ${
                   on
-                    ? 'border-[#8db9f0] bg-[#eaf2ff] text-[#1055b7]'
-                    : 'border-[#d6e0ea] bg-white text-[#52657b] hover:bg-[#f5f9ff]'
+                    ? 'bg-white text-[#1055b7] shadow-[0_1px_2px_rgba(19,40,61,0.08)]'
+                    : 'text-[#52657b] hover:text-[#13283d]'
                 }`}
               >
-                {label}
+                <span>{label}</span>
+                <span
+                  className={`text-[11px] tabular-nums ${
+                    on ? 'text-[#1764ce]' : 'text-[#7a8fa6]'
+                  }`}
+                >
+                  {fmt(cnt)}
+                </span>
               </button>
             );
           })}
+        </div>
+
+        {/* Secondary source-comparison / audit select */}
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Cruce y revisión de fuentes"
+            value={isAuditActive ? attFilter : ''}
+            onChange={(e) => {
+              const val = e.target.value as AttendanceQuickFilter | '';
+              onAttFilterChange(val || 'Todos');
+              onPageChange(0);
+            }}
+            className={`rounded-[8px] border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              isAuditActive
+                ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                : 'border-[#d8e1e9] bg-white text-[#314458] hover:border-[#b7c7d9]'
+            }`}
+          >
+            <option value="">Cruce de fuentes…</option>
+            {AUDIT_ATT_FILTERS.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label} ({fmt(countForFilter(key))})
+              </option>
+            ))}
+          </select>
+
           {attFilter === 'V+A' && (
             <button
               type="button"
@@ -165,9 +221,24 @@ export function StudentTableSection({
                 onAttFilterChange('Todos');
                 onPageChange(0);
               }}
-              className="rounded-[7px] border border-[#8db9f0] bg-[#eaf2ff] px-2.5 py-1 text-[12px] font-semibold text-[#1055b7]"
+              className="inline-flex items-center gap-1 rounded-[7px] border border-[#8db9f0] bg-[#eaf2ff] px-2.5 py-1.5 text-[12px] font-semibold text-[#1055b7] whitespace-nowrap"
             >
-              Validados + admitidos ×
+              <span>Validados + admitidos</span>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {hasActiveFilter && attFilter !== 'V+A' && (
+            <button
+              type="button"
+              onClick={() => {
+                onQueryChange('');
+                onAttFilterChange('Todos');
+                onPageChange(0);
+              }}
+              className="rounded-[7px] px-2 py-1.5 text-[12px] font-semibold text-[#1764ce] hover:bg-[#edf4ff] whitespace-nowrap"
+            >
+              Limpiar
             </button>
           )}
         </div>
@@ -608,8 +679,8 @@ export function AttendanceView({
         title="Control de asistencia"
         subtitle={
           role === 'director'
-            ? 'Registra y compara sin salir de tu campus.'
-            : 'Captura y conciliación por evento y campus.'
+            ? 'Pase de lista por etapa, carga masiva y cruce Director vs. Biométrico en tu campus.'
+            : 'Pase de lista, carga masiva y conciliación Director vs. Biométrico por evento y campus.'
         }
         actions={
           <>
@@ -1071,11 +1142,11 @@ export function StudentsView({
   return (
     <div>
       <PageHeader
-        title="Consulta de alumnos"
+        title="Directorio de alumnos"
         subtitle={
           studentTab === 'ri'
-            ? 'Visibilidad informativa de alumnos Recompra (RI) — fuera de métricas operativas NI'
-            : `Detalle individual y evidencias de asistencia · ${ev}`
+            ? 'Consulta informativa de alumnos Recompra (RI) — fuera de métricas operativas NI'
+            : `Padrón de Nuevo Ingreso (NI) y Recompra (RI), fichas individuales y exportación · ${ev}`
         }
         actions={
           studentTab === 'ri' ? (

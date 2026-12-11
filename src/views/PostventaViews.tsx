@@ -317,7 +317,7 @@ export function PostventaCampusView({
     <div>
       <PageHeader
         title="Avance postventa"
-        subtitle={effectiveCampus || 'Todos los campus'}
+        subtitle={`${effectiveCampus || 'Todos los campus'} · Seguimiento de admisión, avisos a Postventa y acceso a Banner`}
         actions={
           role !== 'director' ? (
             <label className="flex items-center gap-2 text-[12px] font-semibold text-[#5f7286]">
