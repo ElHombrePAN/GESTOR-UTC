@@ -25,9 +25,11 @@ jobs:
         with:
           node-version: 22
       - name: Instalar dependencias
-        run: npm install
+        run: npm install --legacy-peer-deps
       - name: Compilar demo
         run: npm run build
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
       - name: Subir artefacto para GitHub Pages
         uses: actions/upload-pages-artifact@v3
         with:
