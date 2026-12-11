@@ -950,6 +950,7 @@ export default function App() {
           events={data.events}
           filters={filters}
           campuses={data.campuses}
+          calendarRules={data.calendarRules}
           pvDemoContact={data.pvDemoContact}
           teamTasks={data.teamTasks}
           openTicketCount={openTicketCount}
@@ -964,6 +965,7 @@ export default function App() {
           }}
           onRouteAttendance={handleRouteAttendance}
           onOpenBulk={() => setModal({ type: 'bulk', source: 'director', event: ev })}
+          onOpenDates={() => setModal({ type: 'campusDates' })}
           onOpenPostventa={(st = '', pendingOnly = false) => {
             setPvSelected(st);
             setPvPending(pendingOnly);
@@ -1048,6 +1050,7 @@ export default function App() {
           onMark={(id, val) => handleMarkStudent(id, val, false)}
           onOpenBulk={() => setModal({ type: 'bulk', source: 'director', event: ev })}
           onOpenBioImport={() => setModal({ type: 'bioEvent' })}
+          onOpenDates={() => setModal({ type: 'campusDates' })}
           onOpenStudent={(id) => setModal({ type: 'student', id })}
           onNewTicket={(id) => setModal({ type: 'newTicket', studentId: id })}
           onDrillCampus={(campus, attF) =>
@@ -1300,6 +1303,10 @@ export default function App() {
         onDownloadTemplate={downloadTemplateCsv}
         onCreateUser={handleCreateUser}
         onCreateCampus={handleCreateCampus}
+        onSelectEventForAttendance={(eventName) => {
+          setEv(eventName);
+          handleRouteAttendance('Todos', 'director');
+        }}
         onToast={showToast}
       />
     </Layout>

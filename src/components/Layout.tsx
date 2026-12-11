@@ -52,7 +52,7 @@ function getNavGroups(role: RoleId): Array<{ title: string; keys: PageId[] }> {
     return [
       {
         title: 'MI CAMPUS',
-        keys: ['home', 'attendance', 'postventa', 'students', 'calendar'],
+        keys: ['home', 'attendance', 'postventa', 'students'],
       },
       { title: 'SOPORTE', keys: ['tickets', 'history'] },
     ];

@@ -145,7 +145,7 @@ export function isPageAllowed(role: RoleId, page: PageId, edition: EditionMode =
   if (edition === 'externo') {
     if (role === 'operations') return page === 'home';
     if (role === 'director') {
-      return ['postventa', 'home', 'attendance', 'students', 'tickets', 'history', 'calendar'].includes(page);
+      return ['postventa', 'home', 'attendance', 'students', 'tickets', 'history'].includes(page);
     }
     return false;
   }
@@ -153,7 +153,7 @@ export function isPageAllowed(role: RoleId, page: PageId, edition: EditionMode =
   if (role === 'advisor') return page === 'board';
   if (role === 'banner') return page === 'tickets';
   if (role === 'director') {
-    return ['postventa', 'home', 'attendance', 'students', 'tickets', 'history', 'calendar'].includes(page);
+    return ['postventa', 'home', 'attendance', 'students', 'tickets', 'history'].includes(page);
   }
   if (role === 'supervisor') {
     return !['admin', 'imports'].includes(page);
@@ -331,6 +331,123 @@ export function scheduleStatus(
   if (todayStr < c.start) return 'Programada';
   if (todayStr > c.end) return 'Cerrada';
   return 'Abierta';
+}
+
+const SHORT_MONTHS_ES = [
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+];
+
+export function formatShortIsoDateMX(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return iso || '—';
+  const day = Number(m[3]);
+  const monthIdx = Number(m[2]) - 1;
+  const year = m[1];
+  const monthLabel = SHORT_MONTHS_ES[monthIdx] || m[2];
+  return `${day} ${monthLabel} ${year}`;
+}
+
+export interface CampusEventWindowSummary {
+  status: 'Abierta' | 'Programada' | 'Cerrada' | 'Parcial' | 'Sin calendario';
+  start: string;
+  end: string;
+  openTurns: number;
+  totalTurns: number;
+  hasTurnDifferences: boolean;
+  summaryText: string;
+  perTurn: Array<{
+    turn: string;
+    start: string;
+    end: string;
+    status: 'Abierta' | 'Programada' | 'Cerrada' | 'Sin calendario';
+  }>;
+}
+
+export function summarizeCampusEventWindow(
+  rules: CalendarRule[],
+  campus: string,
+  eventName: string,
+  todayStr: string = formatDayMX(new Date()),
+): CampusEventWindowSummary {
+  const perTurn = TURNS.map((turn) => {
+    const probe = {
+      campus,
+      turn,
+      period: 'Todos',
+    } as StudentRecord;
+    const rule = scheduleFor(rules, probe, eventName);
+    let status: 'Abierta' | 'Programada' | 'Cerrada' | 'Sin calendario' = 'Sin calendario';
+    if (rule) {
+      if (rule.state === 'Cerrada') status = 'Cerrada';
+      else if (todayStr < rule.start) status = 'Programada';
+      else if (todayStr > rule.end) status = 'Cerrada';
+      else status = 'Abierta';
+    }
+    return {
+      turn,
+      start: rule?.start || '',
+      end: rule?.end || '',
+      status,
+    };
+  });
+
+  const valid = perTurn.filter((t) => t.start && t.end);
+  const start = valid.length ? valid.map((t) => t.start).sort()[0] : '';
+  const end = valid.length ? valid.map((t) => t.end).sort().at(-1)! : '';
+  const openTurns = perTurn.filter((t) => t.status === 'Abierta').length;
+  const scheduledTurns = perTurn.filter((t) => t.status === 'Programada').length;
+  const closedTurns = perTurn.filter((t) => t.status === 'Cerrada').length;
+  const totalTurns = perTurn.length;
+
+  const uniqueSignatures = new Set(perTurn.map((t) => `${t.status}|${t.start}|${t.end}`));
+  const hasTurnDifferences = uniqueSignatures.size > 1;
+
+  let status: CampusEventWindowSummary['status'];
+  let summaryText: string;
+
+  if (!valid.length) {
+    status = 'Sin calendario';
+    summaryText = 'Sin fechas configuradas';
+  } else if (openTurns === totalTurns) {
+    status = 'Abierta';
+    summaryText = hasTurnDifferences
+      ? `Ventana abierta · cierre hasta ${formatShortIsoDateMX(end)}`
+      : `Captura abierta hasta ${formatShortIsoDateMX(end)}`;
+  } else if (openTurns > 0) {
+    status = 'Parcial';
+    summaryText = `Abierta en ${openTurns} de ${totalTurns} turnos`;
+  } else if (scheduledTurns === totalTurns) {
+    status = 'Programada';
+    summaryText = `Abre el ${formatShortIsoDateMX(start)}`;
+  } else if (closedTurns === totalTurns) {
+    status = 'Cerrada';
+    summaryText = 'Ventana cerrada · solo consulta';
+  } else {
+    status = 'Parcial';
+    summaryText = 'Vigencia variable por turno';
+  }
+
+  return {
+    status,
+    start,
+    end,
+    openTurns,
+    totalTurns,
+    hasTurnDifferences,
+    summaryText,
+    perTurn,
+  };
 }
 
 export function isDue(

@@ -25,6 +25,7 @@ import {
   PageHeader,
   Panel,
   SegmentedControl,
+  StatusBadge,
 } from '../components/ui.tsx';
 import {
   compareAttendance,
@@ -37,10 +38,13 @@ import {
   PV_COMBINED,
   rate1,
   sourceYesCount,
+  summarizeCampusEventWindow,
 } from '../lib/domain.ts';
+import { DIRECTOR_CAMPUS } from '../lib/seed.ts';
 import type {
   AttendanceQuickFilter,
   AttendanceSource,
+  CalendarRule,
   Filters,
   OfficialSource,
   PageId,
@@ -273,6 +277,7 @@ export function DirectorHomeView({
   events,
   filters,
   campuses,
+  calendarRules,
   pvDemoContact,
   teamTasks,
   openTicketCount,
@@ -281,6 +286,7 @@ export function DirectorHomeView({
   onClearFilters,
   onRouteAttendance,
   onOpenBulk,
+  onOpenDates,
   onOpenPostventa,
   onNewTicket,
   onNavigate,
@@ -291,6 +297,7 @@ export function DirectorHomeView({
   events: string[];
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
+  calendarRules: CalendarRule[];
   pvDemoContact: Record<string, PostventaStatus>;
   teamTasks: Record<string, TeamTask>;
   openTicketCount: number;
@@ -304,6 +311,7 @@ export function DirectorHomeView({
     extraFilter?: Partial<Filters>,
   ) => void;
   onOpenBulk: () => void;
+  onOpenDates: () => void;
   onOpenPostventa: (status?: string, pendingOnly?: boolean) => void;
   onNewTicket: () => void;
   onNavigate: (p: PageId) => void;
@@ -320,6 +328,7 @@ export function DirectorHomeView({
     const t = teamTasks[r.opp];
     return t && t.state !== 'Resuelta';
   }).length;
+  const windowInfo = summarizeCampusEventWindow(calendarRules, DIRECTOR_CAMPUS, ev);
 
   const handleQuickSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -332,14 +341,9 @@ export function DirectorHomeView({
         title="Mi campus · ECATEPEC"
         subtitle={`Operación diaria de asistencia, admisión y solicitudes · ${ev}`}
         actions={
-          <>
-            <Button onClick={() => onNavigate('calendar')}>
-              <CalendarDays className="h-4 w-4" /> Mi calendario
-            </Button>
-            <Button onClick={onExportCsv}>
-              <Download className="h-4 w-4" /> Exportar CSV
-            </Button>
-          </>
+          <Button onClick={onExportCsv}>
+            <Download className="h-4 w-4" /> Exportar CSV
+          </Button>
         }
       />
 
@@ -381,21 +385,41 @@ export function DirectorHomeView({
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-2.5 rounded-[10px] bg-[#f0f5fb] p-4">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5f7286]">
-              Evento activo
-            </span>
-            <strong className="mt-0.5 block text-[17px] font-bold text-[#13283d]">
-              {ev}
-            </strong>
+        <div className="flex flex-col justify-between gap-3 rounded-[10px] bg-[#f0f5fb] p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5f7286]">
+                Evento activo
+              </span>
+              <strong className="mt-0.5 block text-[17px] font-bold text-[#13283d]">
+                {ev}
+              </strong>
+            </div>
+            <StatusBadge
+              value={windowInfo.status === 'Parcial' ? 'Programada' : windowInfo.status}
+            />
           </div>
+
           <SegmentedControl
             ariaLabel="Seleccionar evento de asistencia"
             value={ev}
             onChange={onEventChange}
             options={events.map((e) => ({ value: e, label: e }))}
           />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#dce6f2] pt-2.5 text-[12px] text-[#465e77]">
+            <span className="inline-flex items-center gap-1.5">
+              <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#1764ce]" />
+              {windowInfo.summaryText}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenDates}
+              className="font-semibold text-[#1764ce] hover:underline"
+            >
+              Ver fechas
+            </button>
+          </div>
         </div>
       </section>
 

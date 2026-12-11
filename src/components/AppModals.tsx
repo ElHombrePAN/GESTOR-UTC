@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, CalendarDays, Check, RefreshCw, X } from 'lucide-react';
 import {
   advisorFor,
   allowedTicketActions,
@@ -7,6 +7,7 @@ import {
   computeTicketTimes,
   csvParse,
   fmt,
+  formatShortIsoDateMX,
   getPvStatus,
   getRoster,
   getScopedRecords,
@@ -16,6 +17,7 @@ import {
   type ImportFieldKey,
   isEligibleForCapture,
   scheduleStatus,
+  summarizeCampusEventWindow,
   ticketResponsibility,
   userKey,
   validateCutData,
@@ -23,6 +25,7 @@ import {
 } from '../lib/domain.ts';
 import {
   BANNER_AGENTS,
+  DIRECTOR_CAMPUS,
   formatDateMX,
   formatDayMX,
   PERIODS,
@@ -57,6 +60,7 @@ export type ActiveModal =
   | { type: 'cutDetail'; id: string }
   | { type: 'newUser' }
   | { type: 'newCampus' }
+  | { type: 'campusDates' }
   | { type: 'shareRoom'; url: string };
 
 export function AppModals({
@@ -85,6 +89,7 @@ export function AppModals({
   onDownloadTemplate,
   onCreateUser,
   onCreateCampus,
+  onSelectEventForAttendance,
   onToast,
 }: {
   modal: ActiveModal;
@@ -118,6 +123,7 @@ export function AppModals({
   onDownloadTemplate: () => void;
   onCreateUser: (email: string, campuses: string[]) => void;
   onCreateCampus: (name: string, zone: ZoneName) => void;
+  onSelectEventForAttendance?: (eventName: string) => void;
   onToast: (msg: string) => void;
 }) {
   // Local form states reset when modal changes
@@ -1845,7 +1851,95 @@ export function AppModals({
     );
   }
 
-  // 16. SHARE ROOM FALLBACK MODAL
+  // 16. CAMPUS CAPTURE DATES SUMMARY MODAL (Director)
+  if (modal.type === 'campusDates') {
+    return (
+      <Modal
+        open
+        title={`Fechas habilitadas · ${DIRECTOR_CAMPUS}`}
+        onClose={onClose}
+        maxWidth="max-w-[580px]"
+        footer={
+          <Button variant="primary" onClick={onClose}>
+            Cerrar
+          </Button>
+        }
+      >
+        <p className="mt-0 mb-3 text-[13px] text-[#5f7286]">
+          Solo puedes capturar asistencia cuando el evento está abierto. Si una ventana cerró, solicita el ajuste al administrador.
+        </p>
+        <div className="grid gap-2.5">
+          {state.events.map((eventName) => {
+            const info = summarizeCampusEventWindow(
+              state.calendarRules,
+              DIRECTOR_CAMPUS,
+              eventName,
+            );
+            const canCapture = info.openTurns > 0;
+            return (
+              <div
+                key={eventName}
+                className={`rounded-[10px] border p-3.5 ${
+                  eventName === ev
+                    ? 'border-[#86b2e9] bg-[#f4f8fd]'
+                    : 'border-[#e2e9f0] bg-white'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong className="text-[14px] font-bold text-[#13283d]">
+                        {eventName}
+                      </strong>
+                      <StatusBadge
+                        value={info.status === 'Parcial' ? 'Programada' : info.status}
+                      />
+                    </div>
+                    <p className="mt-1 mb-0 flex items-center gap-1.5 text-[12.5px] text-[#5f7286]">
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#1764ce]" />
+                      {info.start && info.end
+                        ? `${formatShortIsoDateMX(info.start)} – ${formatShortIsoDateMX(info.end)}`
+                        : info.summaryText}
+                    </p>
+                  </div>
+                  {canCapture && onSelectEventForAttendance && (
+                    <Button
+                      size="sm"
+                      variant={eventName === ev ? 'primary' : 'default'}
+                      onClick={() => {
+                        onSelectEventForAttendance(eventName);
+                        onClose();
+                      }}
+                    >
+                      Pasar lista
+                    </Button>
+                  )}
+                </div>
+
+                {info.hasTurnDifferences && (
+                  <div className="mt-2.5 grid gap-1 border-t border-[#e2e9f0] pt-2 text-[11.5px] text-[#5f7286]">
+                    {info.perTurn.map((t) => (
+                      <div key={t.turn} className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#13283d]">{t.turn}</span>
+                        <span>
+                          {t.start && t.end
+                            ? `${formatShortIsoDateMX(t.start)} – ${formatShortIsoDateMX(t.end)}`
+                            : 'Sin calendario'}
+                        </span>
+                        <StatusBadge value={t.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
+    );
+  }
+
+  // 17. SHARE ROOM FALLBACK MODAL
   if (modal.type === 'shareRoom') {
     return (
       <Modal

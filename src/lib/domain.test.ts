@@ -17,6 +17,7 @@ import {
   isPageAllowed,
   scheduleFor,
   scheduleStatus,
+  summarizeCampusEventWindow,
   ticketResponsibility,
   validateCutData,
 } from './domain.ts';
@@ -110,8 +111,45 @@ test('profile separation and edition modes restrict pages and campus scope accur
   assert.equal(isPageAllowed('advisor', 'postventa', 'completo'), false);
   assert.equal(isPageAllowed('supervisor', 'admin', 'completo'), false);
   assert.equal(isPageAllowed('supervisor', 'imports', 'completo'), false);
+  assert.equal(isPageAllowed('supervisor', 'calendar', 'completo'), true);
+  assert.equal(isPageAllowed('admin', 'calendar', 'completo'), true);
+  assert.equal(isPageAllowed('director', 'calendar', 'externo'), false);
+  assert.equal(isPageAllowed('director', 'calendar', 'completo'), false);
   assert.equal(isPageAllowed('director', 'postventa', 'externo'), true);
   assert.equal(isPageAllowed('admin', 'admin', 'externo'), false);
+
+  // Contextual campus event window summary (open, closed, and partial turn exceptions)
+  const openSummary = summarizeCampusEventWindow(
+    state.calendarRules,
+    'ECATEPEC',
+    'Inicio de clases',
+    '2026-12-10',
+  );
+  assert.equal(openSummary.status, 'Abierta');
+  assert.equal(openSummary.hasTurnDifferences, false);
+  assert.equal(openSummary.openTurns, openSummary.totalTurns);
+
+  const partialSummary = summarizeCampusEventWindow(
+    [
+      ...state.calendarRules,
+      {
+        id: 'CAL-SAB-CLOSED',
+        event: 'Inicio de clases',
+        period: 'Todos',
+        campus: 'ECATEPEC',
+        turn: 'Sabatino',
+        start: '2026-12-01',
+        end: '2026-12-05',
+        state: 'Cerrada',
+      },
+    ],
+    'ECATEPEC',
+    'Inicio de clases',
+    '2026-12-10',
+  );
+  assert.equal(partialSummary.status, 'Parcial');
+  assert.equal(partialSummary.hasTurnDifferences, true);
+  assert.equal(partialSummary.openTurns, partialSummary.totalTurns - 1);
 });
 
 test('Postventa advisor normalization auto-routes pending unassigned tasks when advisor registers', () => {

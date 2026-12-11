@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Download, Search, Upload, X } from 'lucide-react';
+import { CalendarDays, Check, Download, Search, Upload, X } from 'lucide-react';
 import { BarChart, CHART_COLORS, ChartLegend, DonutChart } from '../components/Charts.tsx';
 import { FilterDrawer } from '../components/FilterDrawer.tsx';
 import {
@@ -17,7 +17,9 @@ import {
   scheduleStatus,
   sourceYesCount,
   studentMatchesFilters,
+  summarizeCampusEventWindow,
 } from '../lib/domain.ts';
+import { DIRECTOR_CAMPUS } from '../lib/seed.ts';
 import type {
   AttendanceQuickFilter,
   AttendanceSource,
@@ -471,6 +473,7 @@ export function AttendanceView({
   onMark,
   onOpenBulk,
   onOpenBioImport,
+  onOpenDates,
   onOpenStudent,
   onNewTicket,
   onDrillCampus,
@@ -499,10 +502,15 @@ export function AttendanceView({
   onMark: (studentId: string, val: 'Sí' | 'No') => void;
   onOpenBulk: () => void;
   onOpenBioImport: () => void;
+  onOpenDates?: () => void;
   onOpenStudent: (studentId: string) => void;
   onNewTicket: (studentId: string) => void;
   onDrillCampus: (campus: string, attF: AttendanceQuickFilter) => void;
 }) {
+  const windowInfo =
+    role === 'director'
+      ? summarizeCampusEventWindow(calendarRules, DIRECTOR_CAMPUS, ev)
+      : null;
   const groupKey = role === 'director' ? 'turn' : 'zone';
   const groupBars = Array.from(new Set(rows.map((r) => r[groupKey])))
     .map((label) => {
@@ -577,6 +585,24 @@ export function AttendanceView({
       <Panel
         title="Evento y fuente de consulta"
         subtitle="Cada evento conserva su historial independiente."
+        action={
+          windowInfo && onOpenDates ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#dce6f2] bg-[#f4f8fd] px-3 py-1.5 text-[12px] text-[#355575]">
+              <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#1764ce]" />
+              <StatusBadge
+                value={windowInfo.status === 'Parcial' ? 'Programada' : windowInfo.status}
+              />
+              <span>{windowInfo.summaryText}</span>
+              <button
+                type="button"
+                onClick={onOpenDates}
+                className="font-semibold text-[#1764ce] hover:underline"
+              >
+                Ver fechas
+              </button>
+            </div>
+          ) : undefined
+        }
       >
         <div className="flex flex-col gap-3">
           <SegmentedControl
