@@ -43,6 +43,7 @@ export interface StudentRecord {
   advisor: string;
   att: Record<string, EventAttendance>;
   absent: boolean;
+  recompra: boolean;
   cutVersion: string | number;
 }
 

@@ -9,12 +9,16 @@ import {
   csvEncode,
   csvParse,
   EMPTY_FILTERS,
+  formatRecompraLabel,
   getAttendanceVal,
+  getFilteredRecompraRecords,
   getFilteredRecords,
   getPvStatus,
   IMPORT_FIELDS,
   isEligibleForCapture,
   isPageAllowed,
+  isValidRecompraInput,
+  parseRecompraFlag,
   scheduleFor,
   scheduleStatus,
   summarizeCampusEventWindow,
@@ -24,17 +28,26 @@ import {
 import { InMemoryRoomStore, isValidRoomPayload } from './roomStore.ts';
 import { createSeedState } from './seed.ts';
 
-test('deterministic seed generates 16 campuses, 1288 students, 72 tickets, and 20 calendar rules', () => {
+test('deterministic seed generates 16 campuses, 1288 NI students + RI recompra students, 72 NI tickets, and 20 calendar rules', () => {
   const fixedDate = new Date('2026-12-10T12:00:00Z');
   const s1 = createSeedState(fixedDate);
   const s2 = createSeedState(fixedDate);
 
+  const niRecords = s1.records.filter((r) => !r.recompra);
+  const riRecords = s1.records.filter((r) => r.recompra);
+  const riIds = new Set(riRecords.map((r) => r.id));
+
   assert.equal(s1.campuses.length, 16);
-  assert.equal(s1.records.length, 1288);
+  assert.equal(niRecords.length, 1288);
+  assert.ok(riRecords.length >= 64);
+  assert.equal(riRecords.filter((r) => r.campus === 'ECATEPEC').length, 6);
+  assert.equal(s1.firstSnapshot.base, 1288);
   assert.equal(s1.tickets.length, 72);
+  assert.ok(s1.tickets.every((t) => !riIds.has(t.student)));
   assert.equal(s1.calendarRules.length, 20);
   assert.equal(s1.records[0].id, 'UTC000001');
   assert.equal(s1.records[0].campus, 'ECATEPEC');
+  assert.equal(s1.records[0].recompra, false);
   assert.equal(s1.records[0].status, s2.records[0].status);
   assert.deepEqual(s1.records[42].att, s2.records[42].att);
 });
@@ -286,6 +299,83 @@ test('CSV parser, Salesforce cut dry-run validation, apply, and safe rollback pr
   assert.equal(state.records.find((r) => r.opp === first.opp)!.status, first.status);
   assert.equal(state.records.find((r) => r.opp === last.opp)!.absent, false);
   assert.equal(state.records.find((r) => r.opp === newOpp)!.absent, true);
+});
+
+test('Recompra (RI) records are strictly isolated from NI operations and parsed from CSV recompra column', () => {
+  let state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+
+  // Parsing helper covers Spanish/English booleans and rejects invalid text
+  assert.equal(parseRecompraFlag('Verdadero'), true);
+  assert.equal(parseRecompraFlag('TRUE'), true);
+  assert.equal(parseRecompraFlag('Sí'), true);
+  assert.equal(parseRecompraFlag('Falso'), false);
+  assert.equal(parseRecompraFlag('false'), false);
+  assert.equal(parseRecompraFlag(''), false);
+  assert.equal(isValidRecompraInput('Verdadero'), true);
+  assert.equal(isValidRecompraInput('Falso'), true);
+  assert.equal(isValidRecompraInput('Tal vez'), false);
+  assert.equal(formatRecompraLabel(true), 'Verdadero');
+  assert.equal(formatRecompraLabel(false), 'Falso');
+
+  // Operational filtering excludes RI; RI filtering returns only RI within campus scope
+  const dirNi = getFilteredRecords(state.records, 'director', EMPTY_FILTERS);
+  const dirRi = getFilteredRecompraRecords(state.records, 'director', EMPTY_FILTERS);
+  assert.equal(dirNi.length, 58);
+  assert.ok(dirNi.every((r) => !r.recompra && r.campus === 'ECATEPEC'));
+  assert.equal(dirRi.length, 6);
+  assert.ok(dirRi.every((r) => r.recompra && r.campus === 'ECATEPEC'));
+
+  // Attendance capture is blocked even for admin on RI students
+  assert.equal(
+    isEligibleForCapture(state.calendarRules, dirRi[0], 'Inicio de clases', 'admin', '2026-12-10'),
+    false,
+  );
+  assert.equal(
+    isEligibleForCapture(state.calendarRules, dirRi[0], 'Inicio de clases', 'director', '2026-12-10'),
+    false,
+  );
+
+  // CSV cut with recompra column adds RI student without increasing NI snapshot base
+  const sampleBase = state.records[0];
+  const newRiOpp = '006888888888888888';
+  const newRiId = 'UTC888888';
+  const cutRows = [
+    [...IMPORT_FIELDS.map((k) => String(sampleBase[k])), 'Falso'],
+    [
+      newRiOpp,
+      newRiId,
+      'Alumno Recompra Nuevo',
+      'ECATEPEC',
+      sampleBase.period,
+      'Admitido',
+      sampleBase.turn,
+      sampleBase.level,
+      sampleBase.program,
+      sampleBase.advisor,
+      sampleBase.month,
+      'Verdadero',
+    ],
+  ];
+  const mapping = {
+    ...Object.fromEntries(IMPORT_FIELDS.map((k, idx) => [k, idx])),
+    recompra: IMPORT_FIELDS.length,
+  } as Record<(typeof IMPORT_FIELDS)[number], number> & { recompra: number };
+
+  const preview = validateCutData(cutRows, mapping, state.records, state.campuses, false);
+  assert.equal(preview.errors.length, 0);
+  assert.equal(preview.niCount, 1);
+  assert.equal(preview.recompraCount, 1);
+  assert.equal(preview.added.length, 1);
+  assert.equal(preview.added[0].recompra, true);
+
+  const payload = buildCutCommitPayload(preview, state, 'Inicio de clases');
+  assert.equal(payload.cut.snapshot.base, 1288); // RI addition must NOT increment NI base
+  state = applyRoomEvent(state, { rev: 1, kind: 'cut', body: payload });
+
+  const inserted = state.records.find((r) => r.opp === newRiOpp)!;
+  assert.equal(inserted.recompra, true);
+  assert.equal(getFilteredRecords(state.records, 'director', EMPTY_FILTERS).length, 58);
+  assert.equal(getFilteredRecompraRecords(state.records, 'director', EMPTY_FILTERS).length, 7);
 });
 
 test('room store enforces optimistic concurrency (409), idempotency, and blocks XSS/prototype pollution', () => {

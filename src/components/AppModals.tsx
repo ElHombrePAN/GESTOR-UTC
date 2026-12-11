@@ -1,20 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CalendarDays, Check, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, CalendarDays, Check, Download, RefreshCw, Repeat, X } from 'lucide-react';
 import {
   advisorFor,
+  ALL_IMPORT_FIELDS,
+  type AllImportFieldKey,
   allowedTicketActions,
   compareAttendance,
   computeTicketTimes,
   csvParse,
   fmt,
+  formatRecompraLabel,
   formatShortIsoDateMX,
   getPvStatus,
   getRoster,
   getScopedRecords,
   IMPORT_ALIASES,
-  IMPORT_FIELDS,
   IMPORT_LABELS,
-  type ImportFieldKey,
   isEligibleForCapture,
   scheduleStatus,
   summarizeCampusEventWindow,
@@ -37,9 +38,11 @@ import type {
   AppDataState,
   CalendarRule,
   RoleId,
+  StudentRecord,
   TeamTaskState,
   ZoneName,
 } from '../lib/types.ts';
+import { RecompraTableSection } from '../views/AttendanceStudentsView.tsx';
 import { Modal } from './Modal.tsx';
 import { Button, MetricCard, NoticeBox, StatusBadge } from './ui.tsx';
 
@@ -61,6 +64,7 @@ export type ActiveModal =
   | { type: 'newUser' }
   | { type: 'newCampus' }
   | { type: 'campusDates' }
+  | { type: 'recompraList' }
   | { type: 'shareRoom'; url: string };
 
 export function AppModals({
@@ -90,6 +94,8 @@ export function AppModals({
   onCreateUser,
   onCreateCampus,
   onSelectEventForAttendance,
+  recompraRows = [],
+  onExportRecompraCsv,
   onToast,
 }: {
   modal: ActiveModal;
@@ -124,6 +130,8 @@ export function AppModals({
   onCreateUser: (email: string, campuses: string[]) => void;
   onCreateCampus: (name: string, zone: ZoneName) => void;
   onSelectEventForAttendance?: (eventName: string) => void;
+  recompraRows?: StudentRecord[];
+  onExportRecompraCsv?: () => void;
   onToast: (msg: string) => void;
 }) {
   // Local form states reset when modal changes
@@ -136,6 +144,7 @@ export function AppModals({
     duplicate: number;
     invalid: number;
     review: number;
+    recompra: number;
   } | null>(null);
   const [bioEventChoice, setBioEventChoice] = useState(ev);
   const [pvNote, setPvNote] = useState('');
@@ -176,8 +185,8 @@ export function AppModals({
   // Cut state
   const [cutHeaders, setCutHeaders] = useState<string[]>([]);
   const [cutRows, setCutRows] = useState<string[][]>([]);
-  const [cutMap, setCutMap] = useState<Record<ImportFieldKey, number>>(
-    Object.fromEntries(IMPORT_FIELDS.map((k) => [k, -1])) as Record<ImportFieldKey, number>,
+  const [cutMap, setCutMap] = useState<Record<AllImportFieldKey, number>>(
+    Object.fromEntries(ALL_IMPORT_FIELDS.map((k) => [k, -1])) as Record<AllImportFieldKey, number>,
   );
   const [cutFull, setCutFull] = useState(false);
   const [cutPreview, setCutPreview] = useState<CutDryRunResult | null>(null);
@@ -270,6 +279,90 @@ export function AppModals({
   if (modal.type === 'student') {
     const r = scoped.find((x) => x.id === modal.id);
     if (!r) return null;
+
+    if (r.recompra) {
+      return (
+        <Modal
+          open
+          title={r.name}
+          onClose={onClose}
+          maxWidth="max-w-[580px]"
+          footer={
+            <Button variant="primary" onClick={onClose}>
+              Cerrar
+            </Button>
+          }
+        >
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2.5 py-1 text-[11.5px] font-bold text-[#355575]">
+              <Repeat className="h-3.5 w-3.5" /> RI · Recompra (solo informativo)
+            </span>
+            {r.absent && <StatusBadge value="Ausente del corte" />}
+          </div>
+
+          <NoticeBox className="mb-4">
+            Este alumno viene tipificado con <b>recompra = Verdadero</b> en el corte. Se muestra
+            únicamente para visibilidad y <b>no suma</b> en asistencia, validación/admisión,
+            Avance postventa ni tickets Banner.
+          </NoticeBox>
+
+          <dl className="m-0 grid grid-cols-1 gap-2.5 rounded-[10px] border border-[#e2e9f0] bg-[#f8fafc] p-4 text-[13px] sm:grid-cols-2">
+            <div>
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Matrícula
+              </dt>
+              <dd className="m-0 mt-0.5 font-mono font-semibold text-[#13283d]">{r.id}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Campus / Zona
+              </dt>
+              <dd className="m-0 mt-0.5 font-semibold text-[#13283d]">
+                {r.campus} · {r.zone}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Programa
+              </dt>
+              <dd className="m-0 mt-0.5 text-[#13283d]">{r.program}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Nivel y turno
+              </dt>
+              <dd className="m-0 mt-0.5 text-[#13283d]">
+                {r.level} · {r.turn}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Periodo / Estatus corte
+              </dt>
+              <dd className="m-0 mt-0.5 text-[#13283d]">
+                <span className="font-mono">{r.period}</span> · {r.status}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Columna recompra
+              </dt>
+              <dd className="m-0 mt-0.5 font-semibold text-[#355575]">Verdadero (RI)</dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
+                Oportunidad
+              </dt>
+              <dd className="m-0 mt-0.5 font-mono text-[12px] text-[#52657b]">
+                {r.opp}
+                {role !== 'director' ? ` · Asesor: ${r.advisor}` : ''}
+              </dd>
+            </div>
+          </dl>
+        </Modal>
+      );
+    }
+
     const linkedTickets = state.tickets.filter(
       (t) => t.student === r.id && (role !== 'director' || t.campus === r.campus),
     );
@@ -562,6 +655,7 @@ export function AppModals({
       let already = 0;
       let invalid = 0;
       let review = 0;
+      let recompra = 0;
       for (const id of ids) {
         if (seen.has(id)) {
           duplicate++;
@@ -571,6 +665,10 @@ export function AppModals({
         const r = scoped.find((x) => x.id === id);
         if (!r) {
           invalid++;
+          continue;
+        }
+        if (r.recompra) {
+          recompra++;
           continue;
         }
         if (!isEligibleForCapture(state.calendarRules, r, modal.event, role)) {
@@ -583,7 +681,7 @@ export function AppModals({
         }
         valid.push(id);
       }
-      setBulkPreview({ valid, already, duplicate, invalid, review });
+      setBulkPreview({ valid, already, duplicate, invalid, review, recompra });
     };
 
     return (
@@ -651,6 +749,7 @@ export function AppModals({
             onClick={() => {
               setBulkText(
                 scoped
+                  .filter((r) => !r.recompra && !r.absent)
                   .slice(0, 10)
                   .map((r) => r.id)
                   .join('\n') + '\nUTC999999',
@@ -669,6 +768,9 @@ export function AppModals({
               <div className="mt-1 text-[12px] text-[#5f7286]">
                 {bulkPreview.already} ya confirmados · {bulkPreview.duplicate} duplicados ·{' '}
                 {bulkPreview.invalid} fuera de alcance · {bulkPreview.review} requieren revisión
+                {bulkPreview.recompra > 0
+                  ? ` · ${bulkPreview.recompra} Recompra (RI) excluidos`
+                  : ''}
               </div>
             </div>
             {bulkPreview.valid.length > 0 && (
@@ -1044,6 +1146,7 @@ export function AppModals({
 
   // 8. NEW TICKET MODAL
   if (modal.type === 'newTicket') {
+    const scopedNi = scoped.filter((r) => !r.recompra);
     return (
       <Modal
         open
@@ -1059,8 +1162,14 @@ export function AppModals({
                 const match = scoped.find(
                   (r) => r.id === tStudent.trim().toUpperCase(),
                 );
+                if (match?.recompra) {
+                  onToast(
+                    'Esta matrícula es Recompra (RI): solo informativo, no aplica para tickets Banner',
+                  );
+                  return;
+                }
                 if (!match || !tNote.trim()) {
-                  onToast('Indica una matrícula de tu alcance y una descripción');
+                  onToast('Indica una matrícula NI de tu alcance y una descripción');
                   return;
                 }
                 onCreateTicket(match.id, tType, tPriority, tNote.trim(), tEvidence);
@@ -1077,7 +1186,7 @@ export function AppModals({
             <input
               value={tStudent}
               onChange={(e) => setTStudent(e.target.value)}
-              placeholder={scoped[0]?.id || 'UTC000001'}
+              placeholder={scopedNi[0]?.id || 'UTC000001'}
               className="w-full rounded-[7px] border border-[#d8e1e9] px-3 py-2 font-mono text-[13px] font-normal text-[#13283d]"
             />
           </label>
@@ -1474,13 +1583,13 @@ export function AppModals({
       }
       const headers = rows[0];
       const autoMap = Object.fromEntries(
-        IMPORT_FIELDS.map((k) => [
+        ALL_IMPORT_FIELDS.map((k) => [
           k,
           headers.findIndex((h) =>
             IMPORT_ALIASES[k].includes(h.toLowerCase().trim()),
           ),
         ]),
-      ) as Record<ImportFieldKey, number>;
+      ) as Record<AllImportFieldKey, number>;
       setCutHeaders(headers);
       setCutRows(rows.slice(1));
       setCutMap(autoMap);
@@ -1505,11 +1614,25 @@ export function AppModals({
         id: 'UTC' + String(nextNum).padStart(6, '0'),
         name: 'Alumno demo nuevo ' + nextNum,
         status: 'Pagado',
+        recompra: false,
+      });
+      const riNum = nextNum + 1;
+      active.push({
+        ...state.records[0],
+        opp: '006' + String(riNum).padStart(15, '0'),
+        id: 'UTC' + String(riNum).padStart(6, '0'),
+        name: 'Alumno demo RI nuevo ' + riNum,
+        status: 'Admitido',
+        recompra: true,
       });
       loadTable(
         [
-          IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]),
-          ...active.map((r) => IMPORT_FIELDS.map((k) => String(r[k]))),
+          ALL_IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]),
+          ...active.map((r) =>
+            ALL_IMPORT_FIELDS.map((k) =>
+              k === 'recompra' ? formatRecompraLabel(r.recompra) : String(r[k]),
+            ),
+          ),
         ],
         true,
       );
@@ -1524,7 +1647,9 @@ export function AppModals({
         footer={<Button onClick={onClose}>Cerrar</Button>}
       >
         <NoticeBox className="mb-3">
-          Identificador: oportunidad de 18 caracteres. Los registros ausentes se marcan únicamente cuando confirmas un corte completo.
+          Identificador: oportunidad de 18 caracteres. Si tu archivo incluye la columna{' '}
+          <b>recompra</b> (Verdadero / Falso), los registros en Verdadero se guardan como{' '}
+          <b>Recompra (RI)</b> solo informativos sin sumar en asistencia, admisión ni tickets.
         </NoticeBox>
 
         <div className="mb-3">
@@ -1577,12 +1702,12 @@ export function AppModals({
               Mapeo de columnas · {fmt(cutRows.length)} filas
             </h3>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {IMPORT_FIELDS.map((k) => (
+              {ALL_IMPORT_FIELDS.map((k) => (
                 <label
                   key={k}
                   className="flex flex-col gap-1 text-[10.5px] font-bold uppercase tracking-wide text-[#5f7286]"
                 >
-                  {IMPORT_LABELS[k]}
+                  {k === 'recompra' ? 'Recompra (opcional)' : IMPORT_LABELS[k]}
                   <select
                     value={cutMap[k]}
                     onChange={(e) => {
@@ -1591,7 +1716,9 @@ export function AppModals({
                     }}
                     className="rounded-[7px] border border-[#d8e1e9] bg-white px-2.5 py-1.5 text-[12.5px] font-normal text-[#13283d]"
                   >
-                    <option value={-1}>No asignada</option>
+                    <option value={-1}>
+                      {k === 'recompra' ? 'No incluida (todos NI)' : 'No asignada'}
+                    </option>
                     {cutHeaders.map((h, i) => (
                       <option key={`${h}-${i}`} value={i}>
                         {h}
@@ -1624,9 +1751,15 @@ export function AppModals({
 
         {cutPreview && (
           <div className="rounded-[10px] border border-[#c5d9ed] bg-[#f8fbff] p-4">
-            <h3 className="mt-0 mb-3 text-[14.5px] font-bold text-[#13283d]">
-              Vista previa · {cutPreview.full ? 'Corte completo' : 'Actualización parcial'}
-            </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="m-0 text-[14.5px] font-bold text-[#13283d]">
+                Vista previa · {cutPreview.full ? 'Corte completo' : 'Actualización parcial'}
+              </h3>
+              <span className="text-[12px] font-semibold text-[#455a70] tabular-nums">
+                NI operativos: <b className="text-[#13283d]">{fmt(cutPreview.niCount)}</b> ·
+                Recompra (RI): <b className="text-[#355575]">{fmt(cutPreview.recompraCount)}</b>
+              </span>
+            </div>
             <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
               <MetricCard label="Nuevos" value={cutPreview.added.length} tone="green" />
               <MetricCard label="Actualizados" value={cutPreview.changed.length} tone="blue" />
@@ -1643,7 +1776,11 @@ export function AppModals({
                 hint="Bloquean la carga"
                 tone="red"
               />
-              <MetricCard label="Reapariciones" value={cutPreview.reappeared.length} />
+              <MetricCard
+                label="Recompra (RI)"
+                value={cutPreview.recompraCount}
+                hint="Solo informativo"
+              />
             </div>
 
             {cutPreview.errors.length > 0 ? (
@@ -1655,7 +1792,8 @@ export function AppModals({
             ) : (
               <>
                 <NoticeBox className="mb-3">
-                  Asistencias, incidencias, notas y auditoría se conservan.{' '}
+                  Asistencias, incidencias, notas y auditoría se conservan. Los registros de
+                  Recompra (RI) quedan separados del conteo NI.{' '}
                   {cutPreview.full
                     ? 'Los ausentes quedan fuera del corte vigente, nunca se eliminan.'
                     : 'Ningún registro ausente se marcará.'}
@@ -1939,7 +2077,37 @@ export function AppModals({
     );
   }
 
-  // 17. SHARE ROOM FALLBACK MODAL
+  // 17. RECOMPRA (RI) VISIBILITY MODAL (Operations quick directory)
+  if (modal.type === 'recompraList') {
+    return (
+      <Modal
+        open
+        title={`Alumnos de Recompra (RI) · ${fmt(recompraRows.length)}`}
+        onClose={onClose}
+        maxWidth="max-w-[920px]"
+        footer={
+          <>
+            {onExportRecompraCsv && (
+              <Button onClick={onExportRecompraCsv}>
+                <Download className="h-4 w-4" /> Exportar CSV RI
+              </Button>
+            )}
+            <Button variant="primary" onClick={onClose}>
+              Cerrar
+            </Button>
+          </>
+        }
+      >
+        <RecompraTableSection
+          rows={recompraRows}
+          role={role}
+          onOpenStudent={(id) => onOpenModal({ type: 'student', id })}
+        />
+      </Modal>
+    );
+  }
+
+  // 18. SHARE ROOM FALLBACK MODAL
   if (modal.type === 'shareRoom') {
     return (
       <Modal

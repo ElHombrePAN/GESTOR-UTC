@@ -192,15 +192,56 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
         advisor: pick(ADVISORS),
         att,
         absent: false,
+        recompra: false,
         cutVersion: 0,
       });
     }
   }
 
-  // Postventa contact classification for non-academic-classified records (Pagado)
+  // Deterministic Recompra (RI) sample records — visibility only, never counted in NI operations
+  let riSeed = 409;
+  const riRnd = () => {
+    riSeed = (riSeed * 16807) % 2147483647;
+    return riSeed / 2147483647;
+  };
+  const riPick = <T,>(arr: readonly T[]): T => arr[Math.floor(riRnd() * arr.length)];
+  const riRecords: StudentRecord[] = [];
+  for (let i = 0; i < campuses.length; i++) {
+    const riCountForCampus = i === 0 ? 6 : 4 + (i % 4);
+    for (let j = 0; j < riCountForCampus; j++) {
+      const seq = riRecords.length + 1;
+      const numId = 5000 + seq;
+      const att: Record<string, EventAttendance> = {};
+      for (const e of events) {
+        att[e] = { director: 'Pendiente', bio: 'Pendiente' };
+      }
+      riRecords.push({
+        id: 'UTC' + String(numId).padStart(6, '0'),
+        opp: '006' + String(numId).padStart(15, '0'),
+        name: 'Alumno demo RI ' + String(seq).padStart(4, '0'),
+        campus: campuses[i][0],
+        zone: campuses[i][1],
+        turn: riPick(TURNS),
+        level: riPick(LEVELS),
+        program: riPick(PROGRAMS),
+        period: riPick(PERIODS),
+        status: riPick(['Admitido', 'Validado', 'Pagado'] as const),
+        month: riPick(MONTHS),
+        advisor: riPick(ADVISORS),
+        att,
+        absent: false,
+        recompra: true,
+        cutVersion: 0,
+      });
+    }
+  }
+  records.push(...riRecords);
+
+  // Postventa contact classification for non-academic-classified NI records (Pagado)
   const pvDemoContact: Record<string, PostventaStatus> = {};
   const pvCampusSequence = new Map<string, number>();
   for (const r of records) {
+    if (r.recompra) continue;
     const n = pvCampusSequence.get(r.campus) || 0;
     if (!PV_STATUSES.includes(r.status as PostventaStatus)) {
       pvDemoContact[r.opp] = PV_STATUSES[n % 6];
@@ -328,7 +369,7 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
   let ticketSeq = tickets.length;
   for (let i = 0; i < 69; i++) {
     const c = campuses[Math.floor(Math.pow(rnd(), 1.7) * campuses.length)][0];
-    const campusStudents = records.filter((r) => r.campus === c);
+    const campusStudents = records.filter((r) => !r.recompra && r.campus === c);
     const r = pick(campusStudents);
     const type = pick(TICKET_TYPES);
     const status = pick(statusPool);
@@ -421,7 +462,7 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
   }
 
   const initialEv = 'Inicio de clases';
-  const activeRecords = records.filter((r) => !r.absent);
+  const activeRecords = records.filter((r) => !r.absent && !r.recompra);
   const firstSnapshot = {
     base: activeRecords.length,
     admitted: activeRecords.filter((r) => r.status === 'Admitido').length,

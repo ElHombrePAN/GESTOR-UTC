@@ -24,7 +24,7 @@ import type { EditionMode, PageId, RoleId } from '../lib/types.ts';
 
 const NAV_META: Record<PageId, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
   board: { label: 'Tablero de Postventa', icon: Kanban },
-  postventa: { label: 'Postventa por campus', icon: Headphones },
+  postventa: { label: 'Avance postventa', icon: Headphones },
   home: { label: 'Inicio ejecutivo', icon: LayoutDashboard },
   attendance: { label: 'Asistencia y eventos', icon: CheckSquare },
   sales: { label: 'Venta vs. asistencia', icon: BarChart3 },

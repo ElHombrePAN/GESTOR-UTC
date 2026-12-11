@@ -16,6 +16,7 @@ import {
 import {
   actorName,
   advisorFor,
+  ALL_IMPORT_FIELDS,
   applyRoomEvent,
   buildCutCommitPayload,
   buildReverseCutPayload,
@@ -24,11 +25,12 @@ import {
   defaultPageForRole,
   EMPTY_FILTERS,
   EMPTY_TICKET_FILTERS,
+  formatRecompraLabel,
+  getFilteredRecompraRecords,
   getFilteredRecords,
   getRoster,
   getScopedRecords,
   getTicketScope,
-  IMPORT_FIELDS,
   IMPORT_LABELS,
   isEligibleForCapture,
   isPageAllowed,
@@ -115,6 +117,7 @@ export default function App() {
   const [pageIdx, setPageIdx] = useState(0);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [focusSearchTrigger, setFocusSearchTrigger] = useState(0);
+  const [studentTab, setStudentTab] = useState<'ni' | 'ri'>('ni');
 
   // Postventa & Board state
   const [pvCampus, setPvCampus] = useState('');
@@ -250,6 +253,7 @@ export default function App() {
     setTicketFilters(EMPTY_TICKET_FILTERS);
     setTicketView('dashboard');
     setRiskKey('');
+    setStudentTab('ni');
     setModal(null);
   }, []);
 
@@ -298,6 +302,7 @@ export default function App() {
       setSource(role === 'director' ? 'director' : data.officialSource);
     }
     setPage(allowed);
+    if (allowed === 'students') setStudentTab('ni');
     setPageIdx(0);
     setQuery('');
     setAttFilter('Todos');
@@ -331,10 +336,23 @@ export default function App() {
       setFilters((prev) => ({ ...prev, ...extraFilter }));
     }
     setPage('students');
+    setStudentTab('ni');
     setAttFilter(nextAttFilter);
     setQuery('');
     setPageIdx(0);
     window.scrollTo(0, 0);
+  };
+
+  const handleOpenRecompra = () => {
+    if (isPageAllowed(role, 'students', edition)) {
+      setPage('students');
+      setStudentTab('ri');
+      setPageIdx(0);
+      setQuery('');
+      window.scrollTo(0, 0);
+    } else {
+      setModal({ type: 'recompraList' });
+    }
   };
 
   const handleShareRoom = async () => {
@@ -348,13 +366,17 @@ export default function App() {
     }
   };
 
-  // Filtered datasets
+  // Filtered datasets (NI operational base strictly isolated from Recompra RI)
   const filteredActiveRows = useMemo(
     () => getFilteredRecords(data.records, role, filters, false),
     [data.records, role, filters],
   );
   const filteredWithAbsentRows = useMemo(
     () => getFilteredRecords(data.records, role, filters, true),
+    [data.records, role, filters],
+  );
+  const filteredRecompraRows = useMemo(
+    () => getFilteredRecompraRecords(data.records, role, filters, false),
     [data.records, role, filters],
   );
   const scopedTickets = useMemo(
@@ -374,6 +396,10 @@ export default function App() {
   ) => {
     const r = getScopedRecords(data.records, role).find((x) => x.id === studentId);
     if (!r) return;
+    if (r.recompra) {
+      showToast('Alumno de Recompra (RI): solo informativo, no aplica registro de asistencia');
+      return;
+    }
     if (r.status === 'Baja') {
       showToast('Alumno dado de baja: requiere revisión.');
       return;
@@ -531,7 +557,7 @@ export default function App() {
   const handleSendCampusNotice = async (opp: string, text: string) => {
     if (role !== 'director') return;
     const r = getScopedRecords(data.records, role).find((x) => x.opp === opp && !x.absent);
-    if (!r) return;
+    if (!r || r.recompra) return;
     const old = data.teamTasks[opp];
     const fields = {
       student: r.id,
@@ -636,6 +662,10 @@ export default function App() {
     if (role === 'banner') return;
     const r = getScopedRecords(data.records, role).find((x) => x.id === studentId);
     if (!r) return;
+    if (r.recompra) {
+      showToast('Alumno de Recompra (RI): solo informativo, no aplica para tickets Banner');
+      return;
+    }
     const nowIso = new Date().toISOString();
     const dateStr = formatDateMX(nowIso);
     const id = 'UTC-' + String(data.ticketSeq + 1).padStart(3, '0');
@@ -905,16 +935,57 @@ export default function App() {
     showToast('CSV de riesgos generado');
   };
 
-  const downloadTemplateCsv = () => {
+  const exportRecompraStudents = () => {
     downloadCsvFile(
       [
-        IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]),
-        ...data.records.slice(0, 3).map((r) => IMPORT_FIELDS.map((k) => r[k])),
+        [
+          'Matrícula',
+          'Alumno',
+          'Campus',
+          'Zona',
+          'Programa',
+          'Nivel',
+          'Turno',
+          'Periodo',
+          'Estatus corte',
+          'Recompra',
+        ],
+        ...filteredRecompraRows.map((r) => [
+          r.id,
+          r.name,
+          r.campus,
+          r.zone,
+          r.program,
+          r.level,
+          r.turn,
+          r.period,
+          r.status,
+          formatRecompraLabel(r.recompra),
+        ]),
+      ],
+      'UTC_recompra_RI.csv',
+      csvEncode,
+    );
+    showToast('CSV de Recompra (RI) generado');
+  };
+
+  const downloadTemplateCsv = () => {
+    const niSamples = data.records.filter((r) => !r.recompra).slice(0, 2);
+    const riSamples = data.records.filter((r) => r.recompra).slice(0, 2);
+    const samples = [...niSamples, ...riSamples];
+    downloadCsvFile(
+      [
+        ALL_IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]),
+        ...samples.map((r) =>
+          ALL_IMPORT_FIELDS.map((k) =>
+            k === 'recompra' ? formatRecompraLabel(r.recompra) : r[k],
+          ),
+        ),
       ],
       'UTC_plantilla_demo.csv',
       csvEncode,
     );
-    showToast('Plantilla CSV descargada');
+    showToast('Plantilla CSV descargada (incluye columna Recompra)');
   };
 
   const activePage = isPageAllowed(role, page, edition)
@@ -946,6 +1017,7 @@ export default function App() {
       {activePage === 'home' && role === 'director' && (
         <DirectorHomeView
           rows={filteredActiveRows}
+          recompraCount={filteredRecompraRows.length}
           ev={ev}
           events={data.events}
           filters={filters}
@@ -973,6 +1045,7 @@ export default function App() {
             setPage('postventa');
             window.scrollTo(0, 0);
           }}
+          onOpenRecompra={handleOpenRecompra}
           onNewTicket={() => setModal({ type: 'newTicket' })}
           onNavigate={handleNavigate}
           onExportCsv={exportCurrentStudents}
@@ -982,6 +1055,7 @@ export default function App() {
       {activePage === 'home' && role === 'operations' && (
         <OperationsHomeView
           rows={filteredActiveRows}
+          recompraCount={filteredRecompraRows.length}
           ev={ev}
           events={data.events}
           officialSource={data.officialSource}
@@ -991,6 +1065,7 @@ export default function App() {
           onFiltersChange={setFilters}
           onClearFilters={() => setFilters(EMPTY_FILTERS)}
           onSelectCampus={(campus) => setFilters((prev) => ({ ...prev, campus: [campus] }))}
+          onOpenRecompra={handleOpenRecompra}
           onExportCsv={exportCurrentStudents}
         />
       )}
@@ -999,6 +1074,7 @@ export default function App() {
         <ExecutiveHomeView
           role={role}
           rows={filteredActiveRows}
+          recompraCount={filteredRecompraRows.length}
           ev={ev}
           events={data.events}
           officialSource={data.officialSource}
@@ -1011,6 +1087,7 @@ export default function App() {
           onToggleSort={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
           onRouteAttendance={handleRouteAttendance}
           onDrillStudents={handleDrillStudents}
+          onOpenRecompra={handleOpenRecompra}
           onNavigate={handleNavigate}
           onExportCsv={exportCurrentStudents}
         />
@@ -1020,6 +1097,7 @@ export default function App() {
         <AttendanceView
           role={role}
           rows={filteredActiveRows}
+          recompraRows={filteredRecompraRows}
           ev={ev}
           events={data.events}
           source={source}
@@ -1063,6 +1141,8 @@ export default function App() {
         <StudentsView
           role={role}
           rows={filteredActiveRows}
+          recompraRows={filteredRecompraRows}
+          studentTab={studentTab}
           ev={ev}
           source={source}
           filters={filters}
@@ -1071,6 +1151,7 @@ export default function App() {
           attFilter={attFilter}
           query={query}
           pageIdx={pageIdx}
+          onStudentTabChange={setStudentTab}
           onFiltersChange={(f) => {
             setFilters(f);
             setPageIdx(0);
@@ -1088,6 +1169,7 @@ export default function App() {
           onOpenStudent={(id) => setModal({ type: 'student', id })}
           onNewTicket={(id) => setModal({ type: 'newTicket', studentId: id })}
           onExportCsv={exportCurrentStudents}
+          onExportRecompraCsv={exportRecompraStudents}
         />
       )}
 
@@ -1119,6 +1201,9 @@ export default function App() {
           }}
           onPageChange={setPvPage}
           onOpenCase={(opp) => setModal({ type: 'pvCase', opp })}
+          tickets={data.tickets}
+          onNewTicket={(studentId) => setModal({ type: 'newTicket', studentId })}
+          onOpenTicket={(ticketId) => setModal({ type: 'ticket', id: ticketId })}
         />
       )}
 
@@ -1307,6 +1392,8 @@ export default function App() {
           setEv(eventName);
           handleRouteAttendance('Todos', 'director');
         }}
+        recompraRows={filteredRecompraRows}
+        onExportRecompraCsv={exportRecompraStudents}
         onToast={showToast}
       />
     </Layout>

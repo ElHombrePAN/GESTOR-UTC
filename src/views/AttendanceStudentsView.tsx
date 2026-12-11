@@ -1,9 +1,10 @@
-import React, { useEffect, useRef } from 'react';
-import { CalendarDays, Check, Download, Search, Upload, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CalendarDays, Check, Download, Repeat, Search, Upload, X } from 'lucide-react';
 import { BarChart, CHART_COLORS, ChartLegend, DonutChart } from '../components/Charts.tsx';
 import { FilterDrawer } from '../components/FilterDrawer.tsx';
 import {
   Button,
+  NoticeBox,
   PageHeader,
   Panel,
   SegmentedControl,
@@ -45,6 +46,7 @@ const ATT_FILTER_LABELS: Array<[AttendanceQuickFilter, string]> = [
 
 export function StudentTableSection({
   rows,
+  recompraRows = [],
   ev,
   source,
   role,
@@ -61,6 +63,7 @@ export function StudentTableSection({
   onNewTicket,
 }: {
   rows: StudentRecord[];
+  recompraRows?: StudentRecord[];
   ev: string;
   source: AttendanceSource;
   role: RoleId;
@@ -87,6 +90,12 @@ export function StudentTableSection({
   const matched = rows.filter((r) =>
     studentMatchesFilters(r, ev, source, attFilter, query),
   );
+  const qNorm = query.trim().toLowerCase();
+  const recompraHits = qNorm
+    ? recompraRows.filter((r) =>
+        [r.name, r.id, r.program, r.opp].some((f) => f.toLowerCase().includes(qNorm)),
+      )
+    : [];
   const totalPages = Math.max(1, Math.ceil(matched.length / 12));
   const safePage = Math.min(pageIdx, totalPages - 1);
   const pageSlice = matched.slice(safePage * 12, safePage * 12 + 12);
@@ -163,6 +172,45 @@ export function StudentTableSection({
           )}
         </div>
       </div>
+
+      {/* Guardrail callout when a search matches Recompra (RI) records */}
+      {recompraHits.length > 0 && (
+        <section
+          aria-label="Coincidencia de Recompra RI"
+          className="mb-3.5 rounded-[10px] border border-[#d6e0ea] bg-[#f6f8fb] p-3.5 text-[12.5px] text-[#355575]"
+        >
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2 py-0.5 text-[11px] font-bold text-[#355575]">
+              <Repeat className="h-3 w-3" /> RI · Recompra (informativo)
+            </span>
+            <span>
+              Se {recompraHits.length === 1 ? 'encontró' : 'encontraron'}{' '}
+              <b>{fmt(recompraHits.length)}</b>{' '}
+              {recompraHits.length === 1 ? 'registro de Recompra' : 'registros de Recompra'} para
+              esta búsqueda. No aplica asistencia ni tickets Banner.
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {recompraHits.slice(0, 3).map((r) => (
+              <div
+                key={r.opp}
+                className="flex items-center gap-2 rounded-[8px] border border-[#dce5ef] bg-white px-2.5 py-1.5"
+              >
+                <span className="font-mono text-[12px] font-semibold text-[#13283d]">
+                  {r.id}
+                </span>
+                <span className="text-[#455a70]">{r.name}</span>
+                <span className="text-[11.5px] text-[#66788a]">
+                  ({r.program} · {r.turn})
+                </span>
+                <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                  Ver ficha RI
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Quick single-student capture card */}
       {singleMatch && (
@@ -451,6 +499,7 @@ export function StudentTableSection({
 export function AttendanceView({
   role,
   rows,
+  recompraRows,
   ev,
   events,
   source,
@@ -480,6 +529,7 @@ export function AttendanceView({
 }: {
   role: RoleId;
   rows: StudentRecord[];
+  recompraRows: StudentRecord[];
   ev: string;
   events: string[];
   source: AttendanceSource;
@@ -657,6 +707,7 @@ export function AttendanceView({
       >
         <StudentTableSection
           rows={rows}
+          recompraRows={recompraRows}
           ev={ev}
           source={source}
           role={role}
@@ -711,9 +762,268 @@ export function AttendanceView({
   );
 }
 
+export function RecompraTableSection({
+  rows,
+  role,
+  onOpenStudent,
+}: {
+  rows: StudentRecord[];
+  role: RoleId;
+  onOpenStudent: (studentId: string) => void;
+}) {
+  const [riQuery, setRiQuery] = useState('');
+  const [riCampus, setRiCampus] = useState('');
+  const [riPage, setRiPage] = useState(0);
+
+  const byCampus = Array.from(
+    rows.reduce((map, r) => {
+      map.set(r.campus, (map.get(r.campus) || 0) + 1);
+      return map;
+    }, new Map<string, number>()),
+  ).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'));
+
+  const q = riQuery.trim().toLowerCase();
+  const filtered = rows.filter((r) => {
+    if (role !== 'director' && riCampus && r.campus !== riCampus) return false;
+    if (!q) return true;
+    return [r.id, r.name, r.program, r.turn, r.campus, r.level, r.period].some((v) =>
+      String(v || '').toLowerCase().includes(q),
+    );
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / 12));
+  const safePage = Math.min(riPage, totalPages - 1);
+  const pageSlice = filtered.slice(safePage * 12, safePage * 12 + 12);
+
+  return (
+    <div>
+      <NoticeBox className="mb-3.5">
+        <b>Solo informativo · Recompra (RI).</b> Alumnos identificados con{' '}
+        <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11.5px]">
+          recompra = Verdadero
+        </code>{' '}
+        en el corte. No suman en indicadores de asistencia, validación/admisión, Avance postventa ni
+        tickets Banner.
+      </NoticeBox>
+
+      {role !== 'director' && byCampus.length > 1 && (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setRiCampus('');
+              setRiPage(0);
+            }}
+            className={`rounded-[7px] border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+              !riCampus
+                ? 'border-[#8db9f0] bg-[#eaf2ff] text-[#1055b7]'
+                : 'border-[#d6e0ea] bg-white text-[#52657b] hover:bg-[#f5f9ff]'
+            }`}
+          >
+            Todos · {fmt(rows.length)}
+          </button>
+          {byCampus.map(([campus, count]) => {
+            const on = riCampus === campus;
+            return (
+              <button
+                key={campus}
+                type="button"
+                onClick={() => {
+                  setRiCampus(on ? '' : campus);
+                  setRiPage(0);
+                }}
+                className={`rounded-[7px] border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                  on
+                    ? 'border-[#8db9f0] bg-[#eaf2ff] text-[#1055b7]'
+                    : 'border-[#d6e0ea] bg-white text-[#52657b] hover:bg-[#f5f9ff]'
+                }`}
+              >
+                {campus} · {fmt(count)}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="relative mb-3.5 max-w-[440px]">
+        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
+        <input
+          type="text"
+          value={riQuery}
+          onChange={(e) => {
+            setRiQuery(e.target.value);
+            setRiPage(0);
+          }}
+          placeholder="Buscar alumno RI por matrícula, nombre, programa o turno…"
+          aria-label="Buscar alumno de Recompra RI"
+          className="w-full rounded-[8px] border border-[#d8e1e9] bg-white py-2 pr-9 pl-9 text-[13px] text-[#13283d]"
+        />
+        {riQuery && (
+          <button
+            type="button"
+            onClick={() => {
+              setRiQuery('');
+              setRiPage(0);
+            }}
+            aria-label="Limpiar búsqueda RI"
+            className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Desktop Table */}
+      <div className="utc-scroll hidden overflow-x-auto md:block">
+        <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+          <thead>
+            <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Matrícula / Alumno
+              </th>
+              {role !== 'director' && (
+                <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Campus</th>
+              )}
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Programa / Turno
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Nivel / Periodo
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Estatus corte
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Tipo</th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right">Detalle</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pageSlice.map((r) => (
+              <tr key={r.opp} className="hover:bg-[#f7faff]">
+                <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenStudent(r.id)}
+                    className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
+                  >
+                    {r.id}
+                  </button>
+                  <div className="text-[12px] text-[#13283d]">{r.name}</div>
+                </td>
+                {role !== 'director' && (
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5">{r.campus}</td>
+                )}
+                <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                  <div className="font-medium text-[#13283d]">{r.program}</div>
+                  <div className="text-[11.5px] text-[#5f7286]">{r.turn}</div>
+                </td>
+                <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                  <div>{r.level}</div>
+                  <div className="font-mono text-[11.5px] text-[#5f7286]">{r.period}</div>
+                </td>
+                <td className="border-b border-[#edf1f5] px-3 py-2.5 text-[#52657b]">
+                  {r.status}
+                </td>
+                <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                  <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2 py-[3px] text-[11px] font-semibold text-[#355575]">
+                    <Repeat className="h-3 w-3" /> RI · Recompra
+                  </span>
+                </td>
+                <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
+                  <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                    Ver ficha
+                  </Button>
+                </td>
+              </tr>
+            ))}
+            {!pageSlice.length && (
+              <tr>
+                <td
+                  colSpan={role !== 'director' ? 7 : 6}
+                  className="py-8 text-center text-[#5f7286]"
+                >
+                  Sin alumnos de Recompra (RI) para esta selección.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile Cards */}
+      <div className="grid gap-2.5 md:hidden">
+        {pageSlice.map((r) => (
+          <article
+            key={r.opp}
+            className="rounded-[10px] border border-[#e2e9f0] bg-white p-3.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onOpenStudent(r.id)}
+                  className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
+                >
+                  {r.id}
+                </button>
+                <div className="text-[13.5px] font-semibold text-[#13283d]">{r.name}</div>
+                <div className="text-[12px] text-[#5f7286]">
+                  {role !== 'director' ? `${r.campus} · ` : ''}
+                  {r.program} · {r.turn}
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2 py-[3px] text-[11px] font-semibold text-[#355575]">
+                RI · Recompra
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-[#edf1f5] pt-2 text-[12px] text-[#5f7286]">
+              <span>
+                {r.level} · {r.period} · {r.status}
+              </span>
+              <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                Ver ficha
+              </Button>
+            </div>
+          </article>
+        ))}
+        {!pageSlice.length && (
+          <div className="py-8 text-center text-[13px] text-[#5f7286]">
+            Sin alumnos de Recompra (RI) para esta selección.
+          </div>
+        )}
+      </div>
+
+      {/* Pagination */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#5f7286]">
+        <span className="tabular-nums">
+          {fmt(filtered.length)} alumnos RI · Página {safePage + 1} de {totalPages}
+        </span>
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            disabled={safePage === 0}
+            onClick={() => setRiPage(Math.max(0, safePage - 1))}
+          >
+            Anterior
+          </Button>
+          <Button
+            size="sm"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => setRiPage(Math.min(totalPages - 1, safePage + 1))}
+          >
+            Siguiente
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StudentsView({
   role,
   rows,
+  recompraRows,
+  studentTab,
   ev,
   source,
   filters,
@@ -722,6 +1032,7 @@ export function StudentsView({
   attFilter,
   query,
   pageIdx,
+  onStudentTabChange,
   onFiltersChange,
   onClearFilters,
   onQueryChange,
@@ -731,9 +1042,12 @@ export function StudentsView({
   onOpenStudent,
   onNewTicket,
   onExportCsv,
+  onExportRecompraCsv,
 }: {
   role: RoleId;
   rows: StudentRecord[];
+  recompraRows: StudentRecord[];
+  studentTab: 'ni' | 'ri';
   ev: string;
   source: AttendanceSource;
   filters: Filters;
@@ -742,6 +1056,7 @@ export function StudentsView({
   attFilter: AttendanceQuickFilter;
   query: string;
   pageIdx: number;
+  onStudentTabChange: (tab: 'ni' | 'ri') => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
   onQueryChange: (q: string) => void;
@@ -751,18 +1066,63 @@ export function StudentsView({
   onOpenStudent: (studentId: string) => void;
   onNewTicket: (studentId: string) => void;
   onExportCsv: () => void;
+  onExportRecompraCsv: () => void;
 }) {
   return (
     <div>
       <PageHeader
         title="Consulta de alumnos"
-        subtitle={`Detalle individual y evidencias de asistencia · ${ev}`}
+        subtitle={
+          studentTab === 'ri'
+            ? 'Visibilidad informativa de alumnos Recompra (RI) — fuera de métricas operativas NI'
+            : `Detalle individual y evidencias de asistencia · ${ev}`
+        }
         actions={
-          <Button onClick={onExportCsv}>
-            <Download className="h-4 w-4" /> Exportar CSV
-          </Button>
+          studentTab === 'ri' ? (
+            <Button onClick={onExportRecompraCsv}>
+              <Download className="h-4 w-4" /> Exportar CSV RI
+            </Button>
+          ) : (
+            <Button onClick={onExportCsv}>
+              <Download className="h-4 w-4" /> Exportar CSV
+            </Button>
+          )
         }
       />
+
+      <div
+        role="tablist"
+        aria-label="Tipo de padrón de alumnos"
+        className="mb-4 inline-flex flex-wrap gap-1 rounded-[9px] border border-[#dce5ef] bg-[#edf2f7] p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={studentTab === 'ni'}
+          onClick={() => onStudentTabChange('ni')}
+          className={`rounded-[7px] px-3.5 py-1.5 text-[13px] font-semibold transition-all ${
+            studentTab === 'ni'
+              ? 'bg-white text-[#1764ce] shadow-[0_1px_4px_rgba(28,52,82,0.12)]'
+              : 'text-[#52657b] hover:text-[#13283d]'
+          }`}
+        >
+          Nuevo Ingreso (NI) · <span className="tabular-nums">{fmt(rows.length)}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={studentTab === 'ri'}
+          onClick={() => onStudentTabChange('ri')}
+          className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-[13px] font-semibold transition-all ${
+            studentTab === 'ri'
+              ? 'bg-white text-[#13283d] shadow-[0_1px_4px_rgba(28,52,82,0.12)]'
+              : 'text-[#52657b] hover:text-[#13283d]'
+          }`}
+        >
+          <Repeat className="h-3.5 w-3.5" />
+          Recompra (RI) · <span className="tabular-nums">{fmt(recompraRows.length)}</span>
+        </button>
+      </div>
 
       <FilterDrawer
         role={role}
@@ -772,27 +1132,41 @@ export function StudentsView({
         onClearAll={onClearFilters}
       />
 
-      <Panel
-        title="Alumnos del universo filtrado"
-        subtitle="Busca por matrícula o nombre y registra asistencia individual; abre la ficha para consultar todos los eventos."
-      >
-        <StudentTableSection
-          rows={rows}
-          ev={ev}
-          source={source}
-          role={role}
-          calendarRules={calendarRules}
-          attFilter={attFilter}
-          query={query}
-          pageIdx={pageIdx}
-          onQueryChange={onQueryChange}
-          onAttFilterChange={onAttFilterChange}
-          onPageChange={onPageChange}
-          onMark={onMark}
-          onOpenStudent={onOpenStudent}
-          onNewTicket={onNewTicket}
-        />
-      </Panel>
+      {studentTab === 'ni' ? (
+        <Panel
+          title="Alumnos de Nuevo Ingreso (NI)"
+          subtitle="Busca por matrícula o nombre y registra asistencia individual; abre la ficha para consultar todos los eventos."
+        >
+          <StudentTableSection
+            rows={rows}
+            recompraRows={recompraRows}
+            ev={ev}
+            source={source}
+            role={role}
+            calendarRules={calendarRules}
+            attFilter={attFilter}
+            query={query}
+            pageIdx={pageIdx}
+            onQueryChange={onQueryChange}
+            onAttFilterChange={onAttFilterChange}
+            onPageChange={onPageChange}
+            onMark={onMark}
+            onOpenStudent={onOpenStudent}
+            onNewTicket={onNewTicket}
+          />
+        </Panel>
+      ) : (
+        <Panel
+          title="Alumnos de Recompra (RI)"
+          subtitle={`${fmt(recompraRows.length)} registros en esta selección · consulta de visibilidad`}
+        >
+          <RecompraTableSection
+            rows={recompraRows}
+            role={role}
+            onOpenStudent={onOpenStudent}
+          />
+        </Panel>
+      )}
     </div>
   );
 }

@@ -91,9 +91,17 @@ export const IMPORT_FIELDS = [
   'month',
 ] as const;
 
-export type ImportFieldKey = (typeof IMPORT_FIELDS)[number];
+export const OPTIONAL_IMPORT_FIELDS = ['recompra'] as const;
 
-export const IMPORT_LABELS: Record<ImportFieldKey, string> = {
+export const ALL_IMPORT_FIELDS = [
+  ...IMPORT_FIELDS,
+  ...OPTIONAL_IMPORT_FIELDS,
+] as const;
+
+export type ImportFieldKey = (typeof IMPORT_FIELDS)[number];
+export type AllImportFieldKey = (typeof ALL_IMPORT_FIELDS)[number];
+
+export const IMPORT_LABELS: Record<AllImportFieldKey, string> = {
   opp: 'Id. de oportunidad 18 dígitos',
   id: 'Matrícula',
   name: 'Nombre del alumno',
@@ -105,9 +113,10 @@ export const IMPORT_LABELS: Record<ImportFieldKey, string> = {
   program: 'Programa',
   advisor: 'Asesor',
   month: 'Mes de venta',
+  recompra: 'Recompra (Verdadero/Falso)',
 };
 
-export const IMPORT_ALIASES: Record<ImportFieldKey, string[]> = {
+export const IMPORT_ALIASES: Record<AllImportFieldKey, string[]> = {
   opp: ['opp', 'id. de oportunidad 18 dígitos', 'id oportunidad', 'id de oportunidad'],
   id: ['id', 'matrícula', 'matricula'],
   name: ['name', 'nombre', 'nombre del alumno', 'contacto: nombre completo'],
@@ -119,7 +128,27 @@ export const IMPORT_ALIASES: Record<ImportFieldKey, string[]> = {
   program: ['program', 'programa', 'programa 1: curso: nombre del curso'],
   advisor: ['advisor', 'asesor'],
   month: ['month', 'mes de venta'],
+  recompra: ['recompra', 'recompra (verdadero/falso)', 'ri', 'es recompra', 'recompra (ri)', 'alumno recompra'],
 };
+
+const RECOMPRA_TRUE_TOKENS = new Set(['verdadero', 'true', 'si', 'sí', '1', 'ri', 'recompra', 'x']);
+const RECOMPRA_FALSE_TOKENS = new Set(['', 'falso', 'false', 'no', '0', 'ni', 'nuevo ingreso']);
+
+export function isValidRecompraInput(value: unknown): boolean {
+  if (typeof value === 'boolean') return true;
+  const norm = String(value ?? '').trim().toLowerCase();
+  return RECOMPRA_TRUE_TOKENS.has(norm) || RECOMPRA_FALSE_TOKENS.has(norm);
+}
+
+export function parseRecompraFlag(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  const norm = String(value ?? '').trim().toLowerCase();
+  return RECOMPRA_TRUE_TOKENS.has(norm);
+}
+
+export function formatRecompraLabel(flag: boolean): 'Verdadero' | 'Falso' {
+  return flag ? 'Verdadero' : 'Falso';
+}
 
 export const PV_COMBINED = 'Validados + admitidos';
 
@@ -190,6 +219,27 @@ export function getFilteredRecords(
 ): StudentRecord[] {
   const scoped = getScopedRecords(records, role);
   return scoped.filter((r) => {
+    if (r.recompra) return false;
+    if (!includeAbsent && r.absent) return false;
+    for (const [k, list] of Object.entries(filters) as Array<[FilterKey, string[]]>) {
+      if (!list.length) continue;
+      if (role === 'director' && (k === 'zone' || k === 'campus' || k === 'advisor')) continue;
+      if (role === 'operations' && k === 'advisor') continue;
+      if (!list.includes(String(r[k]))) return false;
+    }
+    return true;
+  });
+}
+
+export function getFilteredRecompraRecords(
+  records: StudentRecord[],
+  role: RoleId,
+  filters: Filters,
+  includeAbsent = false,
+): StudentRecord[] {
+  const scoped = getScopedRecords(records, role);
+  return scoped.filter((r) => {
+    if (!r.recompra) return false;
     if (!includeAbsent && r.absent) return false;
     for (const [k, list] of Object.entries(filters) as Array<[FilterKey, string[]]>) {
       if (!list.length) continue;
@@ -467,7 +517,7 @@ export function isEligibleForCapture(
   role: RoleId,
   todayStr?: string,
 ): boolean {
-  if (r.absent || r.status === 'Baja') return false;
+  if (r.recompra || r.absent || r.status === 'Baja') return false;
   if (role === 'admin') return true;
   return scheduleStatus(rules, r, ev, todayStr) === 'Abierta';
 }
@@ -726,27 +776,33 @@ export function csvEncode(rows: Array<Array<string | number | boolean | null | u
     .join('\r\n');
 }
 
+export type CutIncomingRow = Record<ImportFieldKey, string> & { recompra: boolean };
+
 export interface CutDryRunResult {
-  incoming: Array<Record<ImportFieldKey, string>>;
+  incoming: CutIncomingRow[];
   missing: StudentRecord[];
-  added: Array<Record<ImportFieldKey, string>>;
-  changed: Array<Record<ImportFieldKey, string>>;
-  reappeared: Array<Record<ImportFieldKey, string>>;
+  added: CutIncomingRow[];
+  changed: CutIncomingRow[];
+  reappeared: CutIncomingRow[];
   unchanged: number;
+  niCount: number;
+  recompraCount: number;
   errors: string[];
   full: boolean;
 }
 
 export function validateCutData(
   cutRows: string[][],
-  mapping: Record<ImportFieldKey, number>,
+  mapping: Record<ImportFieldKey, number> & { recompra?: number },
   records: StudentRecord[],
   campuses: Array<[string, ZoneName]>,
   full: boolean,
 ): CutDryRunResult {
-  const used = Object.values(mapping).filter((i) => i >= 0);
+  const recompraIdx = typeof mapping.recompra === 'number' ? mapping.recompra : -1;
+  const requiredUsed = IMPORT_FIELDS.map((k) => mapping[k]).filter((i) => i >= 0);
+  const allUsed = recompraIdx >= 0 ? [...requiredUsed, recompraIdx] : requiredUsed;
   if (
-    used.length !== new Set(used).size ||
+    allUsed.length !== new Set(allUsed).size ||
     IMPORT_FIELDS.some((k) => mapping[k] < 0)
   ) {
     return {
@@ -756,6 +812,8 @@ export function validateCutData(
       changed: [],
       reappeared: [],
       unchanged: 0,
+      niCount: 0,
+      recompraCount: 0,
       errors: ['Mapea todas las columnas obligatorias sin duplicarlas.'],
       full,
     };
@@ -775,15 +833,24 @@ export function validateCutData(
   const seenOpps = new Set<string>();
   const seenIds = new Set<string>();
   const errors: string[] = [];
-  const incoming: Array<Record<ImportFieldKey, string>> = [];
+  const incoming: CutIncomingRow[] = [];
 
   for (let i = 0; i < cutRows.length; i++) {
     const row = cutRows[i];
-    const rec = Object.fromEntries(
+    const baseRec = Object.fromEntries(
       IMPORT_FIELDS.map((k) => [k, String(row[mapping[k]] ?? '').trim()]),
     ) as Record<ImportFieldKey, string>;
-    const old = existing.get(rec.opp);
+    const old = existing.get(baseRec.opp);
     const err: string[] = [];
+
+    const rawRecompra = recompraIdx >= 0 ? String(row[recompraIdx] ?? '').trim() : '';
+    if (recompraIdx >= 0 && !isValidRecompraInput(rawRecompra)) {
+      err.push('recompra inválida (usar Verdadero o Falso)');
+    }
+    const recompra =
+      recompraIdx >= 0 ? parseRecompraFlag(rawRecompra) : Boolean(old?.recompra);
+
+    const rec: CutIncomingRow = { ...baseRec, recompra };
 
     if (!/^[A-Za-z0-9]{18}$/.test(rec.opp)) err.push('oportunidad inválida');
     if (
@@ -825,10 +892,16 @@ export function validateCutData(
   const changed = incoming.filter((r) => {
     const old = existing.get(r.opp);
     if (!old) return false;
-    return old.absent || IMPORT_FIELDS.some((k) => r[k] !== String(old[k]));
+    return (
+      old.absent ||
+      old.recompra !== r.recompra ||
+      IMPORT_FIELDS.some((k) => r[k] !== String(old[k]))
+    );
   });
   const reappeared = changed.filter((r) => existing.get(r.opp)?.absent);
   const unchanged = incoming.length - added.length - changed.length;
+  const recompraCount = incoming.filter((r) => r.recompra).length;
+  const niCount = incoming.length - recompraCount;
 
   return {
     incoming,
@@ -837,6 +910,8 @@ export function validateCutData(
     changed,
     reappeared,
     unchanged,
+    niCount,
+    recompraCount,
     errors,
     full,
   };
@@ -858,7 +933,11 @@ export function buildCutCommitPayload(
     const old = nextRecords.find((x) => x.opp === r.opp);
     const zone = campusZone.get(r.campus) ?? 'Norte';
     if (old) {
-      if (old.absent || IMPORT_FIELDS.some((k) => String(old[k]) !== r[k])) {
+      if (
+        old.absent ||
+        old.recompra !== r.recompra ||
+        IMPORT_FIELDS.some((k) => String(old[k]) !== r[k])
+      ) {
         changes.push({
           opp: r.opp,
           kind: 'Actualización',
@@ -876,10 +955,11 @@ export function buildCutCommitPayload(
             month: old.month,
             zone: old.zone,
             absent: old.absent,
+            recompra: old.recompra,
             cutVersion: old.cutVersion,
           },
         });
-        Object.assign(old, r, { zone, absent: false, cutVersion: cutId });
+        Object.assign(old, r, { zone, absent: false, recompra: r.recompra, cutVersion: cutId });
         touched.add(r.opp);
       }
     } else {
@@ -891,6 +971,7 @@ export function buildCutCommitPayload(
         zone,
         att,
         absent: false,
+        recompra: r.recompra,
         cutVersion: cutId,
       });
       changes.push({ opp: r.opp, kind: 'Alta' });
@@ -911,7 +992,8 @@ export function buildCutCommitPayload(
     touched.add(target.opp);
   }
 
-  const activeAfter = nextRecords.filter((r) => !r.absent);
+  // Operational snapshot tracks NI-only active base (never includes Recompra / RI)
+  const activeAfter = nextRecords.filter((r) => !r.absent && !r.recompra);
   const snapshot: CutSnapshot = {
     base: activeAfter.length,
     admitted: activeAfter.filter((r) => r.status === 'Admitido').length,
@@ -936,6 +1018,7 @@ export function buildCutCommitPayload(
       status: r.status,
       zone: r.zone,
       absent: r.absent,
+      recompra: r.recompra,
       cutVersion: r.cutVersion,
     }));
 
@@ -988,6 +1071,7 @@ export function buildReverseCutPayload(
       status: next.status,
       zone: next.zone,
       absent: next.absent,
+      recompra: Boolean(next.recompra),
       cutVersion: next.cutVersion,
     });
     restored++;
@@ -1167,6 +1251,7 @@ export function applyRoomEvent(
         );
         nextRecords.push({
           ...(row as StudentRecord),
+          recompra: Boolean(row.recompra),
           att,
         });
       }

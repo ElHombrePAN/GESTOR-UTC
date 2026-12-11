@@ -593,7 +593,7 @@ export function TicketsView({
                   <tbody>
                     {campusGroups.map((g) => {
                       const base = records.filter(
-                        (r) => r.campus === g.label && !r.absent,
+                        (r) => r.campus === g.label && !r.absent && !r.recompra,
                       ).length;
                       const sol = g.rows.filter(isSolvedTicket).length;
                       return (

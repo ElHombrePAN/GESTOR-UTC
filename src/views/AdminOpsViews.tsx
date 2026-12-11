@@ -157,6 +157,8 @@ export function ImportsView({
   onOpenCutDetail: (cutId: string) => void;
 }) {
   const absentCount = records.filter((r) => r.absent).length;
+  const activeNiCount = records.filter((r) => !r.absent && !r.recompra).length;
+  const activeRiCount = records.filter((r) => !r.absent && r.recompra).length;
 
   return (
     <div>
@@ -201,7 +203,7 @@ export function ImportsView({
             <Download className="h-4 w-4 text-[#13835c]" /> Descargar plantilla CSV
           </strong>
           <small className="mt-1 text-[12px] text-[#5f7286]">
-            Formato de demostración con encabezados
+            Incluye columna Recompra (Verdadero/Falso)
           </small>
         </button>
       </div>
@@ -218,6 +220,16 @@ export function ImportsView({
           <b className="tabular-nums text-[#13283d]">
             {lastImport ? formatDateMX(lastImport) : 'Sin cargar'}
           </b>
+        </div>
+        <div className="flex justify-between border-b border-[#edf1f5] py-2 text-[13px]">
+          <span className="text-[#5f7286]">Base operativa activa (Nuevo Ingreso · NI)</span>
+          <b className="tabular-nums text-[#13283d]">{fmt(activeNiCount)}</b>
+        </div>
+        <div className="flex justify-between border-b border-[#edf1f5] py-2 text-[13px]">
+          <span className="text-[#5f7286]">
+            Registros de Recompra (RI · solo informativo, excluidos de métricas)
+          </span>
+          <b className="tabular-nums text-[#355575]">{fmt(activeRiCount)}</b>
         </div>
         <div className="flex justify-between py-2 text-[13px]">
           <span className="text-[#5f7286]">

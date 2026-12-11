@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CalendarDays,
   CheckSquare,
   Download,
   FilePlus2,
   Headphones,
+  Repeat,
   RotateCcw,
   Search,
   Ticket as TicketIcon,
@@ -162,6 +164,43 @@ export function SourceMetricStrip({
   );
 }
 
+export function RecompraNoticeStrip({
+  count,
+  scopeLabel,
+  onOpen,
+}: {
+  count: number;
+  scopeLabel?: string;
+  onOpen: () => void;
+}) {
+  return (
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#dce5ef] bg-[#f6f8fb] px-3.5 py-2.5 text-[12.5px] text-[#455a70]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2 py-0.5 text-[11px] font-bold tracking-[0.02em] text-[#355575]">
+          <Repeat className="h-3 w-3" /> RI · Recompra
+        </span>
+        <span>
+          <strong className="font-bold tabular-nums text-[#13283d]">
+            {fmt(count)} {count === 1 ? 'alumno' : 'alumnos'}
+          </strong>
+          {scopeLabel ? ` en ${scopeLabel}` : ' en el corte actual'}
+          <span className="text-[#66788a]">
+            {' '}
+            · Solo informativo (no suma en asistencia, admisión ni tickets Banner)
+          </span>
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="inline-flex items-center gap-1 font-semibold text-[#1764ce] hover:underline"
+      >
+        Ver listado RI <ArrowRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
 export function CampusRankingTable({
   rows,
   ev,
@@ -273,6 +312,7 @@ export function CampusRankingTable({
 // 1. DIRECTOR HOME — Reordered cleanly for daily campus work
 export function DirectorHomeView({
   rows,
+  recompraCount,
   ev,
   events,
   filters,
@@ -288,11 +328,13 @@ export function DirectorHomeView({
   onOpenBulk,
   onOpenDates,
   onOpenPostventa,
+  onOpenRecompra,
   onNewTicket,
   onNavigate,
   onExportCsv,
 }: {
   rows: StudentRecord[];
+  recompraCount: number;
   ev: string;
   events: string[];
   filters: Filters;
@@ -313,6 +355,7 @@ export function DirectorHomeView({
   onOpenBulk: () => void;
   onOpenDates: () => void;
   onOpenPostventa: (status?: string, pendingOnly?: boolean) => void;
+  onOpenRecompra: () => void;
   onNewTicket: () => void;
   onNavigate: (p: PageId) => void;
   onExportCsv: () => void;
@@ -441,15 +484,25 @@ export function DirectorHomeView({
           <button
             type="button"
             onClick={() => onOpenPostventa(PV_COMBINED)}
-            className="grid grid-cols-[1fr_auto] items-baseline gap-1.5 rounded-[9px] border border-[#e2e9f0] border-l-4 border-l-[#245ea5] bg-gradient-to-r from-[#eff5fd] to-white p-4 text-left transition-colors hover:border-[#245ea5]"
+            className="flex flex-col gap-1.5 rounded-[9px] border border-[#e2e9f0] border-l-4 border-l-[#245ea5] bg-gradient-to-r from-[#eff5fd] to-white p-4 text-left transition-colors hover:border-[#245ea5]"
           >
-            <span className="col-span-full text-[13px] font-bold text-[#13283d]">
-              Validados + admitidos
-            </span>
-            <strong className="text-[28px] font-extrabold tracking-[-0.03em] tabular-nums text-[#245ea5]">
-              {pct(admitted + validated, rows.length)}
-            </strong>
-            <small className="col-span-full text-[12.5px] text-[#5f7286]">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[13px] font-bold text-[#13283d]">
+                Validados + admitidos
+              </span>
+              <strong className="text-[26px] font-extrabold tracking-[-0.03em] tabular-nums text-[#245ea5]">
+                {pct(admitted + validated, rows.length)}
+              </strong>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-[#dce7f5]">
+              <div
+                className="h-full rounded-full bg-[#245ea5] transition-all"
+                style={{
+                  width: `${rows.length ? Math.min(100, ((admitted + validated) * 100) / rows.length) : 0}%`,
+                }}
+              />
+            </div>
+            <small className="text-[12px] text-[#5f7286]">
               {fmt(validated)} validados + {fmt(admitted)} admitidos de {fmt(rows.length)} alumnos
             </small>
           </button>
@@ -457,15 +510,25 @@ export function DirectorHomeView({
           <button
             type="button"
             onClick={() => onOpenPostventa('Admitido')}
-            className="grid grid-cols-[1fr_auto] items-baseline gap-1.5 rounded-[9px] border border-[#e2e9f0] border-l-4 border-l-[#13705c] bg-gradient-to-r from-[#eff8f4] to-white p-4 text-left transition-colors hover:border-[#13705c]"
+            className="flex flex-col gap-1.5 rounded-[9px] border border-[#e2e9f0] border-l-4 border-l-[#13705c] bg-gradient-to-r from-[#eff8f4] to-white p-4 text-left transition-colors hover:border-[#13705c]"
           >
-            <span className="col-span-full text-[13px] font-bold text-[#13283d]">
-              Avance de admitidos
-            </span>
-            <strong className="text-[28px] font-extrabold tracking-[-0.03em] tabular-nums text-[#13705c]">
-              {pct(admitted, rows.length)}
-            </strong>
-            <small className="col-span-full text-[12.5px] text-[#5f7286]">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[13px] font-bold text-[#13283d]">
+                Avance de admitidos
+              </span>
+              <strong className="text-[26px] font-extrabold tracking-[-0.03em] tabular-nums text-[#13705c]">
+                {pct(admitted, rows.length)}
+              </strong>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-[#d8ede4]">
+              <div
+                className="h-full rounded-full bg-[#13705c] transition-all"
+                style={{
+                  width: `${rows.length ? Math.min(100, (admitted * 100) / rows.length) : 0}%`,
+                }}
+              />
+            </div>
+            <small className="text-[12px] text-[#5f7286]">
               {fmt(admitted)} admitidos de {fmt(rows.length)} alumnos
             </small>
           </button>
@@ -478,9 +541,15 @@ export function DirectorHomeView({
         onRouteAttendance={(f, src) => onRouteAttendance(f, src)}
       />
 
+      <RecompraNoticeStrip
+        count={recompraCount}
+        scopeLabel={DIRECTOR_CAMPUS}
+        onOpen={onOpenRecompra}
+      />
+
       {/* 4. Actionable Follow-up: Postventa & Banner Tickets */}
       <Panel
-        title="Postventa de mi campus"
+        title="Avance postventa"
         subtitle={`${fmt(ilocalizables)} ${ilocalizables === 1 ? 'alumno ilocalizable' : 'alumnos ilocalizables'} · ${fmt(pendingNotices)} ${pendingNotices === 1 ? 'aviso pendiente' : 'avisos pendientes'} · ECATEPEC`}
         action={
           <div className="flex flex-wrap gap-2">
@@ -575,6 +644,7 @@ export function DirectorHomeView({
 // 2. OPERATIONS HOME — Multi-campus comparative overview with corrected labels and reset chip
 export function OperationsHomeView({
   rows,
+  recompraCount,
   ev,
   events,
   officialSource,
@@ -584,9 +654,11 @@ export function OperationsHomeView({
   onFiltersChange,
   onClearFilters,
   onSelectCampus,
+  onOpenRecompra,
   onExportCsv,
 }: {
   rows: StudentRecord[];
+  recompraCount: number;
   ev: string;
   events: string[];
   officialSource: OfficialSource;
@@ -596,6 +668,7 @@ export function OperationsHomeView({
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
   onSelectCampus: (campus: string) => void;
+  onOpenRecompra: () => void;
   onExportCsv: () => void;
 }) {
   const campusGroups = new Map<string, StudentRecord[]>();
@@ -759,6 +832,12 @@ export function OperationsHomeView({
         ))}
       </div>
 
+      <RecompraNoticeStrip
+        count={recompraCount}
+        scopeLabel={singleCampus || undefined}
+        onOpen={onOpenRecompra}
+      />
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
         <Panel
           title="Asistencia por turno"
@@ -900,6 +979,7 @@ export function OperationsHomeView({
 export function ExecutiveHomeView({
   role,
   rows,
+  recompraCount,
   ev,
   events,
   officialSource,
@@ -912,11 +992,13 @@ export function ExecutiveHomeView({
   onToggleSort,
   onRouteAttendance,
   onDrillStudents,
+  onOpenRecompra,
   onNavigate,
   onExportCsv,
 }: {
   role: RoleId;
   rows: StudentRecord[];
+  recompraCount: number;
   ev: string;
   events: string[];
   officialSource: OfficialSource;
@@ -934,6 +1016,7 @@ export function ExecutiveHomeView({
     extraFilter?: Partial<Filters>,
   ) => void;
   onDrillStudents: (attFilter: AttendanceQuickFilter, extraFilter?: Partial<Filters>) => void;
+  onOpenRecompra: () => void;
   onNavigate: (p: PageId) => void;
   onExportCsv: () => void;
 }) {
@@ -1033,6 +1116,8 @@ export function ExecutiveHomeView({
           onClick={() => onRouteAttendance('Discrepancias', officialSource)}
         />
       </div>
+
+      <RecompraNoticeStrip count={recompraCount} onOpen={onOpenRecompra} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
         <Panel
