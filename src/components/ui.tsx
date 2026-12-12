@@ -118,12 +118,14 @@ export function MetricCard({
   label,
   value,
   hint,
+  provenance,
   tone = 'default',
   onClick,
 }: {
   label: string;
   value: string | number;
   hint?: string;
+  provenance?: string;
   tone?: 'default' | 'blue' | 'green' | 'amber' | 'red';
   onClick?: () => void;
 }) {
@@ -138,26 +140,8 @@ export function MetricCard({
   const baseCls =
     'w-full min-w-0 rounded-[11px] border border-[#e2e9f0] bg-white px-3.5 py-3.5 text-left shadow-[0_2px_10px_rgba(19,40,61,0.04)] transition-colors';
 
-  if (onClick) {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        className={`${baseCls} hover:border-[#86b2e9] hover:bg-[#fafdff]`}
-      >
-        <span className="block text-[11px] font-semibold text-[#5f7286]">{label}</span>
-        <span
-          className={`mt-1.5 mb-1 block text-[23px] font-extrabold leading-tight tracking-[-0.03em] tabular-nums ${toneClass[tone]}`}
-        >
-          {value}
-        </span>
-        {hint && <span className="block text-[11px] text-[#5f7286]">{hint}</span>}
-      </button>
-    );
-  }
-
-  return (
-    <div className={baseCls}>
+  const inner = (
+    <>
       <span className="block text-[11px] font-semibold text-[#5f7286]">{label}</span>
       <span
         className={`mt-1.5 mb-1 block text-[23px] font-extrabold leading-tight tracking-[-0.03em] tabular-nums ${toneClass[tone]}`}
@@ -165,6 +149,126 @@ export function MetricCard({
         {value}
       </span>
       {hint && <span className="block text-[11px] text-[#5f7286]">{hint}</span>}
+      {provenance && (
+        <span className="mt-1 block truncate border-t border-[#f0f4f8] pt-1 text-[10px] tabular-nums text-[#7a8fa6]">
+          {provenance}
+        </span>
+      )}
+    </>
+  );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`${baseCls} hover:border-[#86b2e9] hover:bg-[#fafdff]`}
+      >
+        {inner}
+      </button>
+    );
+  }
+
+  return <div className={baseCls}>{inner}</div>;
+}
+
+export function ReturnContextBanner({
+  originLabel,
+  detail,
+  onReturn,
+  onDismiss,
+}: {
+  originLabel: string;
+  detail?: string;
+  onReturn: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[#cfe0f5] bg-[#f4f8fe] px-3.5 py-2 text-[12px] text-[#28486b]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-[#13283d]">Vista filtrada desde {originLabel}</span>
+        {detail && <span className="text-[#52657b]">· {detail}</span>}
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onReturn}
+          className="rounded-[6px] border border-[#b9d1ee] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#1764ce] hover:bg-[#eef5fe]"
+        >
+          ← Volver a {originLabel}
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Cerrar barra de retorno"
+          className="rounded px-1.5 py-0.5 text-[12px] font-bold text-[#5f7286] hover:bg-[#e5eef9]"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export interface GuidedStepDef {
+  step: number;
+  total: number;
+  title: string;
+  description: string;
+  ctaLabel?: string;
+  onCta?: () => void;
+}
+
+export function GuidedDemoBar({
+  current,
+  onNext,
+  onSkip,
+  onResetCase,
+}: {
+  current: GuidedStepDef;
+  onNext: () => void;
+  onSkip: () => void;
+  onResetCase: () => void;
+}) {
+  return (
+    <div
+      role="region"
+      aria-label="Recorrido guiado de caso práctico"
+      className="mb-4 flex flex-col gap-2.5 rounded-[11px] border border-[#9ec2ec] bg-[#eef5fe] px-4 py-3 text-[#13283d] shadow-[0_2px_10px_rgba(23,100,206,0.08)] sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-[5px] bg-[#1764ce] px-2 py-0.5 text-[10.5px] font-bold tracking-[0.04em] text-white tabular-nums">
+            PASO {current.step} DE {current.total}
+          </span>
+          <strong className="text-[13.5px] font-bold text-[#13283d]">{current.title}</strong>
+        </div>
+        <p className="mt-1 mb-0 text-[12.5px] leading-snug text-[#355575]">
+          {current.description}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {current.ctaLabel && current.onCta && (
+          <Button size="sm" variant="primary" onClick={current.onCta}>
+            {current.ctaLabel}
+          </Button>
+        )}
+        {current.step < current.total ? (
+          <Button size="sm" onClick={onNext}>
+            Siguiente paso
+          </Button>
+        ) : (
+          <Button size="sm" variant="primary" onClick={onSkip}>
+            Finalizar guía
+          </Button>
+        )}
+        <Button size="sm" onClick={onResetCase} title="Restaura solo el caso de práctica sin borrar el resto de la sala">
+          Reiniciar caso
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onSkip}>
+          Omitir
+        </Button>
+      </div>
     </div>
   );
 }

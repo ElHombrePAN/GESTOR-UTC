@@ -4,20 +4,35 @@ import {
   CalendarDays,
   Check,
   Download,
+  Layers,
   MessageSquare,
   RefreshCw,
   Repeat,
   Send,
+  ShieldCheck,
   X,
 } from 'lucide-react';
+import {
+  estimateLocalStorageBudget,
+  type ChunkedCutProgress,
+} from '../lib/api.ts';
 import {
   advisorFor,
   ALL_IMPORT_FIELDS,
   type AllImportFieldKey,
   allowedTicketActions,
+  analyzeBulkMatriculas,
+  type BulkCaptureAnalysis,
+  canReassignTask,
+  canSeeAdvisorIdentity,
+  canSeeInternalNotes,
   compareAttendance,
   computeTicketTimes,
   csvParse,
+  filterVisibleNotes,
+  filterVisibleTaskHistory,
+  findOpportunitiesByMatricula,
+  findStudentByKey,
   fmt,
   formatRecompraLabel,
   formatShortIsoDateMX,
@@ -25,6 +40,7 @@ import {
   getPvStatus,
   getRoster,
   getScopedRecords,
+  getTeamMembersForLeader,
   IMPORT_ALIASES,
   IMPORT_LABELS,
   isEligibleForCapture,
@@ -35,12 +51,18 @@ import {
   validateCutData,
   type CutDryRunResult,
 } from '../lib/domain.ts';
+import { measurePayloadBytes } from '../lib/roomStore.ts';
 import {
+  ACADEMIC_STATUSES,
+  ADVISORS,
   BANNER_AGENTS,
   DIRECTOR_CAMPUS,
   formatDateMX,
   formatDayMX,
+  LEVELS,
   PERIODS,
+  PROGRAMS,
+  PV_STATUSES,
   TICKET_PRIORITIES,
   TICKET_TYPES,
   TURNS,
@@ -48,6 +70,7 @@ import {
 import type {
   AppDataState,
   CalendarRule,
+  PostventaStatus,
   RoleId,
   StudentRecord,
   TeamTaskState,
@@ -84,6 +107,8 @@ export function AppModals({
   role,
   teamAdvisor,
   ev,
+  roomId = 'utc-demo',
+  cutProgress = null,
   onClose,
   onOpenModal,
   onMarkStudent,
@@ -93,13 +118,16 @@ export function AppModals({
   onSendCampusNotice,
   onOpenTaskFromCase,
   onSaveTask,
+  onUpdatePvStatus,
   onCreateAdvisor,
+  onToggleAdvisor,
   onCreateTicket,
   onReplyTicket,
   onAssignTicket,
   onSaveCalendarRule,
   onCreateEvent,
   onApplyCut,
+  onRetryCut,
   onReverseCut,
   onDownloadTemplate,
   onCreateUser,
@@ -114,18 +142,29 @@ export function AppModals({
   role: RoleId;
   teamAdvisor: string;
   ev: string;
+  roomId?: string;
+  cutProgress?: ChunkedCutProgress | null;
   onClose: () => void;
   onOpenModal: (m: ActiveModal) => void;
-  onMarkStudent: (id: string, val: 'Sí' | 'No', fromStudent?: boolean) => void;
-  onConfirmJustify: (id: string, reason: string, fromStudent: boolean) => void;
-  onApplyBulk: (source: 'director' | 'bio', eventName: string, validIds: string[]) => void;
-  onSaveStudentNote: (id: string, text: string) => void;
-  onSendCampusNotice: (opp: string, text: string) => void;
+  onMarkStudent: (oppOrId: string, val: 'Sí' | 'No', fromStudent?: boolean) => void;
+  onConfirmJustify: (oppOrId: string, reason: string, fromStudent: boolean) => void;
+  onApplyBulk: (source: 'director' | 'bio', eventName: string, validOpps: string[]) => void;
+  onSaveStudentNote: (oppOrId: string, text: string, internal?: boolean) => void;
+  onSendCampusNotice: (opp: string, text: string) => Promise<boolean> | void;
   onOpenTaskFromCase: (opp: string) => void;
-  onSaveTask: (opp: string, owner: string, nextState: TeamTaskState, reply: string) => void;
-  onCreateAdvisor: (name: string, source: string) => void;
+  onSaveTask: (
+    opp: string,
+    owner: string,
+    nextState: TeamTaskState,
+    reply: string,
+    internal?: boolean,
+    nextPvStatus?: PostventaStatus,
+  ) => void;
+  onUpdatePvStatus?: (opp: string, status: PostventaStatus) => void;
+  onCreateAdvisor: (name: string, source: string, team?: string, userRole?: 'advisor' | 'team_leader') => void;
+  onToggleAdvisor?: (name: string, active: boolean) => void;
   onCreateTicket: (
-    studentId: string,
+    oppOrId: string,
     type: string,
     priority: 'Normal' | 'Alta' | 'Crítica',
     note: string,
@@ -136,6 +175,7 @@ export function AppModals({
   onSaveCalendarRule: (rule: CalendarRule) => void;
   onCreateEvent: (name: string) => void;
   onApplyCut: (preview: CutDryRunResult) => void;
+  onRetryCut?: () => void;
   onReverseCut: (cutId: string) => void;
   onDownloadTemplate: () => void;
   onCreateUser: (email: string, campuses: string[]) => void;
@@ -148,29 +188,30 @@ export function AppModals({
   // Local form states reset when modal changes
   const [justifyReason, setJustifyReason] = useState('');
   const [studentNote, setStudentNote] = useState('');
+  const [studentNoteInternal, setStudentNoteInternal] = useState(false);
   const [bulkText, setBulkText] = useState('');
-  const [bulkPreview, setBulkPreview] = useState<{
-    valid: string[];
-    already: number;
-    duplicate: number;
-    invalid: number;
-    review: number;
-    recompra: number;
-  } | null>(null);
+  const [bulkAnalysis, setBulkAnalysis] = useState<BulkCaptureAnalysis | null>(null);
+  const [bulkResolvedOpps, setBulkResolvedOpps] = useState<Record<string, string>>({});
   const [bioEventChoice, setBioEventChoice] = useState(ev);
   const [pvNote, setPvNote] = useState('');
+  const [pvSending, setPvSending] = useState(false);
 
   // Task modal state
   const [taskOwner, setTaskOwner] = useState('');
   const [taskState, setTaskState] = useState<TeamTaskState>('Pendiente');
   const [taskReply, setTaskReply] = useState('');
+  const [taskReplyInternal, setTaskReplyInternal] = useState(false);
+  const [taskPvStatus, setTaskPvStatus] = useState<PostventaStatus | ''>('');
 
   // Manage team state
   const [advName, setAdvName] = useState('');
   const [advSource, setAdvSource] = useState('');
+  const [advTeam, setAdvTeam] = useState('');
+  const [advRole, setAdvRole] = useState<'advisor' | 'team_leader'>('advisor');
 
   // Ticket states
   const [tStudent, setTStudent] = useState('');
+  const [tSelectedOpp, setTSelectedOpp] = useState('');
   const [tType, setTType] = useState(TICKET_TYPES[0]);
   const [tPriority, setTPriority] = useState<'Normal' | 'Alta' | 'Crítica'>('Normal');
   const [tNote, setTNote] = useState('');
@@ -211,27 +252,43 @@ export function AppModals({
   useEffect(() => {
     if (!modal) return;
     if (modal.type === 'justify') setJustifyReason('');
-    if (modal.type === 'student') setStudentNote('');
+    if (modal.type === 'student') {
+      setStudentNote('');
+      setStudentNoteInternal(false);
+    }
     if (modal.type === 'bulk') {
       setBulkText('');
-      setBulkPreview(null);
+      setBulkAnalysis(null);
+      setBulkResolvedOpps({});
     }
     if (modal.type === 'bioEvent') setBioEventChoice(ev);
-    if (modal.type === 'pvCase') setPvNote('');
+    if (modal.type === 'pvCase') {
+      setPvNote('');
+      setPvSending(false);
+    }
     if (modal.type === 'task') {
       const t = state.teamTasks[modal.opp];
+      const rec = state.records.find((x) => x.opp === modal.opp);
       if (t) {
         setTaskOwner(t.owner);
         setTaskState(t.state);
         setTaskReply('');
+        setTaskReplyInternal(false);
+        setTaskPvStatus(rec ? getPvStatus(rec, state.pvDemoContact) : '');
       }
     }
     if (modal.type === 'manageTeam') {
       setAdvName('');
       setAdvSource('');
+      setAdvTeam(state.teams[0]?.name || 'Equipo Norte-Centro');
+      setAdvRole('advisor');
     }
     if (modal.type === 'newTicket') {
-      setTStudent(modal.studentId || '');
+      const pre = modal.studentId
+        ? findStudentByKey(state.records, modal.studentId)
+        : undefined;
+      setTStudent(pre ? pre.id : modal.studentId || '');
+      setTSelectedOpp(pre ? pre.opp : '');
       setTType(TICKET_TYPES[0]);
       setTPriority('Normal');
       setTNote('');
@@ -285,11 +342,16 @@ export function AppModals({
   if (!modal) return null;
 
   const scoped = getScopedRecords(state.records, role);
+  const showAdvisor = canSeeAdvisorIdentity(role);
+  const showInternal = canSeeInternalNotes(role);
 
-  // 1. STUDENT DOSSIER MODAL
+  // 1. STUDENT 360° DOSSIER MODAL (opportunity-keyed with multi-opp disambiguator)
   if (modal.type === 'student') {
-    const r = scoped.find((x) => x.id === modal.id);
+    const r = findStudentByKey(scoped, modal.id);
     if (!r) return null;
+
+    const siblingOpps = findOpportunitiesByMatricula(state.records, r.id, role);
+    const hasMultipleOpps = siblingOpps.length > 1;
 
     if (r.recompra) {
       return (
@@ -297,17 +359,47 @@ export function AppModals({
           open
           title={r.name}
           onClose={onClose}
-          maxWidth="max-w-[580px]"
+          maxWidth="max-w-[620px]"
           footer={
             <Button variant="primary" onClick={onClose}>
               Cerrar
             </Button>
           }
         >
+          {hasMultipleOpps && (
+            <div className="mb-3 rounded-[9px] border border-[#c5d9ed] bg-[#f4f8fe] p-3">
+              <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-bold text-[#13283d]">
+                <Layers className="h-3.5 w-3.5 text-[#1764ce]" />
+                Esta matrícula tiene {siblingOpps.length} inscripciones activas (elige la oportunidad exacta):
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {siblingOpps.map((o) => (
+                  <button
+                    key={o.opp}
+                    type="button"
+                    onClick={() => onOpenModal({ type: 'student', id: o.opp })}
+                    className={`rounded-[6px] border px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${
+                      o.opp === r.opp
+                        ? 'border-[#1764ce] bg-[#1764ce] text-white'
+                        : 'border-[#c8d8ea] bg-white text-[#28486b] hover:bg-[#eef5fe]'
+                    }`}
+                  >
+                    {o.campus} · {o.period} · {o.recompra ? 'RI' : 'NI'} · {o.status}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2.5 py-1 text-[11.5px] font-bold text-[#355575]">
               <Repeat className="h-3.5 w-3.5" /> RI · Recompra (solo informativo)
             </span>
+            {r.brand && (
+              <span className="rounded-[5px] bg-[#eef2f6] px-2 py-0.5 text-[11px] font-semibold text-[#455a70]">
+                {r.brand}
+              </span>
+            )}
             {r.absent && <StatusBadge value="Ausente del corte" />}
           </div>
 
@@ -320,9 +412,12 @@ export function AppModals({
           <dl className="m-0 grid grid-cols-1 gap-2.5 rounded-[10px] border border-[#e2e9f0] bg-[#f8fafc] p-4 text-[13px] sm:grid-cols-2">
             <div>
               <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
-                Matrícula
+                Matrícula / Origen
               </dt>
-              <dd className="m-0 mt-0.5 font-mono font-semibold text-[#13283d]">{r.id}</dd>
+              <dd className="m-0 mt-0.5 font-mono font-semibold text-[#13283d]">
+                {r.id}
+                {r.originId ? ` (Origen: ${r.originId})` : ''}
+              </dd>
             </div>
             <div>
               <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
@@ -362,11 +457,11 @@ export function AppModals({
             </div>
             <div className="sm:col-span-2">
               <dt className="text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
-                Oportunidad
+                Oportunidad (identificador oficial)
               </dt>
               <dd className="m-0 mt-0.5 font-mono text-[12px] text-[#52657b]">
                 {r.opp}
-                {role !== 'director' ? ` · Asesor: ${r.advisor}` : ''}
+                {showAdvisor && r.advisor ? ` · Asesor: ${r.advisor}` : ''}
               </dd>
             </div>
           </dl>
@@ -375,22 +470,46 @@ export function AppModals({
     }
 
     const linkedTickets = state.tickets.filter(
-      (t) => t.student === r.id && (role !== 'director' || t.campus === r.campus),
+      (t) =>
+        (t.opp ? t.opp === r.opp : t.student === r.id) &&
+        (role !== 'director' || t.campus === r.campus),
     );
     const linkedTask = state.teamTasks[r.opp];
-    const notes = (state.notesByOpp[r.opp] || []).filter(
+    const visibleTaskHistory = linkedTask
+      ? filterVisibleTaskHistory(linkedTask.history, role)
+      : [];
+    const notes = filterVisibleNotes(state.notesByOpp[r.opp] || [], role).filter(
       (n) => role !== 'director' || n.campus === r.campus,
     );
     const historyLogs = state.logs.filter(
-      (l) => l.id === r.id && (role !== 'director' || l.campus === r.campus),
+      (l) =>
+        (l.opp ? l.opp === r.opp : l.id === r.id) &&
+        (role !== 'director' || l.campus === r.campus),
     );
     const eligible = isEligibleForCapture(state.calendarRules, r, ev, role);
+    const pvStatus = getPvStatus(r, state.pvDemoContact);
+
+    // "Pendiente por verificar" checklist (V0.8 item 7)
+    const pendingChecklist: string[] = [];
+    if (r.docStatus !== 'Completos') {
+      pendingChecklist.push(`Documentos en estatus ${r.docStatus}`);
+    }
+    if (!r.termsAccepted) {
+      pendingChecklist.push('Términos y condiciones pendientes de aceptación');
+    }
+    if ((r.att[ev]?.director || 'Pendiente') === 'Pendiente') {
+      pendingChecklist.push(`Asistencia Director pendiente en ${ev}`);
+    }
+    if (!r.paymentStatus || r.paymentStatus === 'Por verificar') {
+      pendingChecklist.push('Confirmación de pago pendiente por verificar');
+    }
 
     return (
       <Modal
         open
-        title={r.name}
+        title={`Expediente 360° · ${r.name}`}
         onClose={onClose}
+        maxWidth="max-w-[760px]"
         footer={
           <>
             {role === 'director' && !r.absent && (
@@ -406,8 +525,8 @@ export function AppModals({
                 )}
               </Button>
             )}
-            {role !== 'banner' && (
-              <Button onClick={() => onOpenModal({ type: 'newTicket', studentId: r.id })}>
+            {role !== 'banner' && role !== 'operations' && (
+              <Button onClick={() => onOpenModal({ type: 'newTicket', studentId: r.opp })}>
                 Levantar incidencia
               </Button>
             )}
@@ -417,34 +536,127 @@ export function AppModals({
           </>
         }
       >
-        <div className="mb-4 rounded-[9px] border border-[#e0e8f1] bg-[#f7faff] p-3 text-[12.5px] text-[#385b82]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <b className="font-mono text-[#13283d]">{r.id}</b> · {r.campus} · Inscripción:{' '}
-            <StatusBadge value={r.status} /> · Postventa:{' '}
-            <b className="text-[#13283d]">{getPvStatus(r, state.pvDemoContact)}</b>
-            {linkedTask && (
-              <span className="font-mono text-[11.5px] font-semibold text-[#1764ce]">
-                · {linkedTask.folio} ({linkedTask.state})
+        {hasMultipleOpps && (
+          <div className="mb-3 rounded-[9px] border border-[#c5d9ed] bg-[#f4f8fe] p-3">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-bold text-[#13283d]">
+              <Layers className="h-3.5 w-3.5 text-[#1764ce]" />
+              Esta matrícula tiene {siblingOpps.length} oportunidades en el sistema (cambia aquí sin perder contexto):
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {siblingOpps.map((o) => (
+                <button
+                  key={o.opp}
+                  type="button"
+                  onClick={() => onOpenModal({ type: 'student', id: o.opp })}
+                  className={`rounded-[6px] border px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${
+                    o.opp === r.opp
+                      ? 'border-[#1764ce] bg-[#1764ce] text-white'
+                      : 'border-[#c8d8ea] bg-white text-[#28486b] hover:bg-[#eef5fe]'
+                  }`}
+                >
+                  {o.campus} · {o.period} · {o.program} · {o.status}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 360° Identity & Academic vs Postventa Status Summary */}
+        <div className="mb-4 rounded-[10px] border border-[#e0e8f1] bg-[#f7faff] p-3.5 text-[12.5px] text-[#385b82]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <b className="font-mono text-[13.5px] text-[#13283d]">{r.id}</b>
+              <span className="rounded bg-[#e7eef6] px-1.5 py-0.5 text-[10.5px] font-bold text-[#355575]">
+                {r.enrollmentOrigin || 'NI'}
               </span>
-            )}
-            {r.absent && <StatusBadge value="Ausente del corte" />}
+              <span className="rounded bg-[#edf2f7] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#455a70]">
+                {r.brand || 'UTC Presencial'}
+              </span>
+              {r.absent && <StatusBadge value="Ausente del corte" />}
+            </div>
+            <span className="font-mono text-[11px] text-[#5f7286]" title="ID de oportunidad de 18 caracteres">
+              Opp: {r.opp}
+            </span>
           </div>
-          <div className="mt-1">
-            Oportunidad: <span className="font-mono">{r.opp}</span> · Periodo: {r.period}
+
+          <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-[#e0e8f1] pt-2.5 sm:grid-cols-2">
+            <div>
+              <span className="block text-[10.5px] font-bold uppercase text-[#5f7286]">
+                Estatus académico (corte) vs. Postventa
+              </span>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] text-[#52657b]">Inscripción:</span>
+                <StatusBadge value={r.status} />
+                <span className="text-[11.5px] text-[#52657b]">· Postventa:</span>
+                <b className="text-[#13283d]">{pvStatus}</b>
+                {linkedTask && (
+                  <span className="font-mono text-[11px] font-semibold text-[#1764ce]">
+                    ({linkedTask.folio} · {linkedTask.state})
+                  </span>
+                )}
+              </div>
+            </div>
+            <div>
+              <span className="block text-[10.5px] font-bold uppercase text-[#5f7286]">
+                Plantel, programa y periodo
+              </span>
+              <div className="mt-1 text-[#13283d]">
+                <b>{r.campus}</b> ({r.zone}) · Periodo <span className="font-mono">{r.period}</span>
+                <div className="text-[12px] text-[#52657b]">
+                  {r.program} · {r.level} · {r.turn}
+                  {showAdvisor && r.advisor ? ` · Asesor: ${r.advisor}` : ''}
+                </div>
+              </div>
+            </div>
           </div>
-          <div>
-            {r.program} · {r.level} · {r.turn}
-            {role !== 'director' ? ` · ${r.advisor}` : ''}
+
+          <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-[#e0e8f1] pt-2.5 text-[11.5px] sm:grid-cols-4">
+            <div>
+              <span className="block text-[10px] font-bold uppercase text-[#5f7286]">Pago / Beneficio</span>
+              <span className="font-semibold text-[#13283d]">
+                {r.paymentStatus || 'Pagado'} · {r.benefit || 'Sin beca'}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase text-[#5f7286]">Documentos</span>
+              <StatusBadge value={r.docStatus} />
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase text-[#5f7286]">Términos y cond.</span>
+              <StatusBadge value={formatTermsAcceptedLabel(r.termsAccepted)} />
+            </div>
+            <div>
+              <span className="block text-[10px] font-bold uppercase text-[#5f7286]">Fechas clave</span>
+              <span className="text-[#13283d] tabular-nums">
+                {r.paidAt ? `Pago: ${r.paidAt.slice(0, 10)}` : 'Pago: s/f'}
+                {r.admittedAt ? ` · Adm: ${r.admittedAt.slice(0, 10)}` : ''}
+              </span>
+            </div>
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#e0e8f1] pt-1.5">
-            <span>Documentos:</span> <StatusBadge value={r.docStatus} />
-            <span>· Términos y condiciones:</span>{' '}
-            <StatusBadge value={formatTermsAcceptedLabel(r.termsAccepted)} />
-          </div>
+
+          {r.originId && (
+            <div className="mt-2 border-t border-[#e0e8f1] pt-1.5 text-[11.5px] text-[#52657b]">
+              Matrícula de origen: <b className="font-mono text-[#13283d]">{r.originId}</b>
+            </div>
+          )}
         </div>
 
+        {/* Pendiente por verificar checklist */}
+        {pendingChecklist.length > 0 && (
+          <div className="mb-4 rounded-[9px] border border-[#edd8b4] bg-[#fffaf0] px-3.5 py-2.5 text-[12px] text-[#7c5210]">
+            <strong className="mb-1 block text-[11.5px] uppercase tracking-wide text-[#92600d]">
+              Pendiente por verificar ({pendingChecklist.length})
+            </strong>
+            <ul className="m-0 list-disc space-y-0.5 pl-4">
+              {pendingChecklist.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <h3 className="mt-0 mb-2 text-[14px] font-bold text-[#13283d]">
-          Asistencia y evidencias
+          Asistencia y evidencias separadas por fuente
         </h3>
         <div className="utc-scroll mb-3 overflow-x-auto">
           <table className="w-full border-collapse text-[12px] whitespace-nowrap">
@@ -454,51 +666,100 @@ export function AppModals({
                 <th className="border-b border-[#edf1f5] px-2.5 py-2 text-left">Ventana</th>
                 <th className="border-b border-[#edf1f5] px-2.5 py-2 text-left">Director</th>
                 <th className="border-b border-[#edf1f5] px-2.5 py-2 text-left">Biométrico</th>
+                <th className="border-b border-[#edf1f5] px-2.5 py-2 text-left">Automatización</th>
                 <th className="border-b border-[#edf1f5] px-2.5 py-2 text-left">Comparación</th>
               </tr>
             </thead>
             <tbody>
-              {state.events.map((eName) => (
-                <tr key={eName}>
-                  <td className="border-b border-[#edf1f5] px-2.5 py-2 font-semibold">
-                    {eName}
-                  </td>
-                  <td className="border-b border-[#edf1f5] px-2.5 py-2">
-                    <StatusBadge value={scheduleStatus(state.calendarRules, r, eName)} />
-                  </td>
-                  <td className="border-b border-[#edf1f5] px-2.5 py-2">
-                    <StatusBadge value={r.att[eName]?.director || 'Pendiente'} />
-                  </td>
-                  <td className="border-b border-[#edf1f5] px-2.5 py-2">
-                    <StatusBadge value={r.att[eName]?.bio || 'Pendiente'} />
-                  </td>
-                  <td className="border-b border-[#edf1f5] px-2.5 py-2">
-                    <StatusBadge value={compareAttendance(r, eName)} />
-                  </td>
-                </tr>
-              ))}
+              {state.events.map((eName) => {
+                const ts = r.attTimestamps?.[eName];
+                return (
+                  <tr key={eName}>
+                    <td className="border-b border-[#edf1f5] px-2.5 py-2 font-semibold">
+                      {eName}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-2.5 py-2">
+                      <StatusBadge value={scheduleStatus(state.calendarRules, r, eName)} />
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-2.5 py-2">
+                      <StatusBadge value={r.att[eName]?.director || 'Pendiente'} />
+                      {ts?.director && (
+                        <div className="mt-0.5 text-[10px] text-[#6d8094] tabular-nums">
+                          {formatDateMX(ts.director)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-2.5 py-2">
+                      <StatusBadge value={r.att[eName]?.bio || 'Pendiente'} />
+                      {ts?.bio && (
+                        <div className="mt-0.5 text-[10px] text-[#6d8094] tabular-nums">
+                          {formatDateMX(ts.bio)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-2.5 py-2">
+                      <StatusBadge value={r.automationAtt?.[eName] || 'Pendiente'} />
+                      {ts?.automation && (
+                        <div className="mt-0.5 text-[10px] text-[#6d8094] tabular-nums">
+                          {formatDateMX(ts.automation)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-2.5 py-2">
+                      <StatusBadge value={compareAttendance(r, eName)} />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
 
-        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#e2e9f0] bg-[#fafcff] p-3">
-          <b className="mr-1 text-[13px] text-[#13283d]">{ev}:</b>
-          {eligible ? (
-            <>
-              <Button variant="yes" size="sm" onClick={() => onMarkStudent(r.id, 'Sí', true)}>
-                <Check className="h-3.5 w-3.5" /> Sí asistió
-              </Button>
-              <Button variant="no" size="sm" onClick={() => onMarkStudent(r.id, 'No', true)}>
-                <X className="h-3.5 w-3.5" /> No asistió
-              </Button>
-            </>
-          ) : (
-            <StatusBadge value="Captura no disponible" />
-          )}
-        </div>
+        {role !== 'operations' && role !== 'banner' && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#e2e9f0] bg-[#fafcff] p-3">
+            <b className="mr-1 text-[13px] text-[#13283d]">{ev}:</b>
+            {eligible ? (
+              <>
+                <Button variant="yes" size="sm" onClick={() => onMarkStudent(r.opp, 'Sí', true)}>
+                  <Check className="h-3.5 w-3.5" /> Sí asistió
+                </Button>
+                <Button variant="no" size="sm" onClick={() => onMarkStudent(r.opp, 'No', true)}>
+                  <X className="h-3.5 w-3.5" /> No asistió
+                </Button>
+              </>
+            ) : (
+              <StatusBadge value="Captura no disponible" />
+            )}
+          </div>
+        )}
+
+        {/* Linked Postventa communication (strictly privacy-filtered for Director) */}
+        {linkedTask && role !== 'operations' && (
+          <div className="mb-4">
+            <h3 className="mb-2 text-[14px] font-bold text-[#13283d]">
+              Seguimiento Postventa · {linkedTask.folio}
+            </h3>
+            <div className="space-y-1.5 rounded-[8px] border border-[#e2e9f0] bg-[#f8fbff] p-3 text-[12px]">
+              {visibleTaskHistory.map((h, i) => (
+                <div key={`${h.at}-${i}`} className="border-b border-[#e8eff6] pb-1.5 last:border-b-0 last:pb-0">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[#52657b]">
+                    <span>
+                      <b className="text-[#13283d]">{h.kind}</b> · {h.actor}
+                    </span>
+                    <span className="tabular-nums">{formatDateMX(h.at)}</span>
+                  </div>
+                  <p className="mt-0.5 mb-0 text-[#13283d]">{h.text}</p>
+                </div>
+              ))}
+              {visibleTaskHistory.length === 0 && (
+                <p className="m-0 text-[#5f7286]">Sin mensajes públicos registrados.</p>
+              )}
+            </div>
+          </div>
+        )}
 
         <h3 className="mb-2 text-[14px] font-bold text-[#13283d]">
-          Incidencias vinculadas · {linkedTickets.length}
+          Incidencias Banner vinculadas · {linkedTickets.length}
         </h3>
         {linkedTickets.length > 0 ? (
           <div className="mb-4 space-y-1.5">
@@ -518,7 +779,7 @@ export function AppModals({
             ))}
           </div>
         ) : (
-          <p className="mb-4 text-[12.5px] text-[#5f7286]">Sin incidencias vinculadas.</p>
+          <p className="mb-4 text-[12.5px] text-[#5f7286]">Sin incidencias vinculadas a esta oportunidad.</p>
         )}
 
         <h3 className="mb-2 text-[14px] font-bold text-[#13283d]">
@@ -527,9 +788,17 @@ export function AppModals({
         <div className="mb-2 space-y-2">
           {notes.map((n, idx) => (
             <NoticeBox key={`${n.date}-${idx}`}>
-              <b>
-                {n.who} · {formatDateMX(n.date)}
-              </b>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <b>
+                  {showAdvisor ? n.who : n.who.startsWith('Director') ? n.who : 'Postventa'} ·{' '}
+                  {formatDateMX(n.date)}
+                </b>
+                {n.internal && (
+                  <span className="rounded bg-[#e2e9f0] px-1.5 py-0.5 text-[10px] font-bold text-[#46586a]">
+                    Interna
+                  </span>
+                )}
+              </div>
               <div className="mt-0.5 whitespace-pre-wrap">{n.text}</div>
             </NoticeBox>
           ))}
@@ -537,31 +806,47 @@ export function AppModals({
             <p className="text-[12.5px] text-[#5f7286]">Sin notas registradas.</p>
           )}
         </div>
-        <div className="mb-4 flex flex-col gap-2">
-          <textarea
-            rows={2}
-            maxLength={1000}
-            value={studentNote}
-            onChange={(e) => setStudentNote(e.target.value)}
-            placeholder="Registrar seguimiento operativo…"
-            className="w-full rounded-[7px] border border-[#d8e1e9] px-3 py-2 text-[13px]"
-          />
-          <div>
-            <Button
-              size="sm"
-              onClick={() => {
-                if (!studentNote.trim()) {
-                  onToast('Escribe una anotación');
-                  return;
-                }
-                onSaveStudentNote(r.id, studentNote.trim());
-                setStudentNote('');
-              }}
-            >
-              Guardar anotación
-            </Button>
+        {role !== 'operations' && (
+          <div className="mb-4 flex flex-col gap-2">
+            <textarea
+              rows={2}
+              maxLength={1000}
+              value={studentNote}
+              onChange={(e) => setStudentNote(e.target.value)}
+              placeholder="Registrar seguimiento operativo…"
+              className="w-full rounded-[7px] border border-[#d8e1e9] px-3 py-2 text-[13px]"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {showInternal ? (
+                <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-[#52657b]">
+                  <input
+                    type="checkbox"
+                    checked={studentNoteInternal}
+                    onChange={(e) => setStudentNoteInternal(e.target.checked)}
+                    className="accent-[#1764ce]"
+                  />
+                  Nota interna (oculta para Director de plantel)
+                </label>
+              ) : (
+                <span />
+              )}
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (!studentNote.trim()) {
+                    onToast('Escribe una anotación');
+                    return;
+                  }
+                  onSaveStudentNote(r.opp, studentNote.trim(), showInternal ? studentNoteInternal : false);
+                  setStudentNote('');
+                  setStudentNoteInternal(false);
+                }}
+              >
+                Guardar anotación
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
 
         <h3 className="mb-2 text-[14px] font-bold text-[#13283d]">
           Últimos movimientos de asistencia
@@ -676,59 +961,41 @@ export function AppModals({
     );
   }
 
-  // 4. BULK ATTENDANCE MODAL
+  // 4. BULK ATTENDANCE MODAL (V0.8: opportunity-first + ambiguity reconciliation bucket)
   if (modal.type === 'bulk') {
     const isBio = modal.source === 'bio';
     const validateIds = () => {
-      const ids = bulkText
-        .toUpperCase()
-        .split(/[\s,;]+/)
-        .filter(Boolean);
-      const seen = new Set<string>();
-      const valid: string[] = [];
-      let duplicate = 0;
-      let already = 0;
-      let invalid = 0;
-      let review = 0;
-      let recompra = 0;
-      for (const id of ids) {
-        if (seen.has(id)) {
-          duplicate++;
-          continue;
-        }
-        seen.add(id);
-        const r = scoped.find((x) => x.id === id);
-        if (!r) {
-          invalid++;
-          continue;
-        }
-        if (r.recompra) {
-          recompra++;
-          continue;
-        }
-        if (!isEligibleForCapture(state.calendarRules, r, modal.event, role)) {
-          review++;
-          continue;
-        }
-        if (r.att[modal.event]?.[modal.source] === 'Sí') {
-          already++;
-          continue;
-        }
-        valid.push(id);
-      }
-      setBulkPreview({ valid, already, duplicate, invalid, review, recompra });
+      const analysis = analyzeBulkMatriculas(
+        bulkText,
+        scoped,
+        state.calendarRules,
+        modal.event,
+        modal.source,
+        role,
+        'Sí',
+      );
+      setBulkAnalysis(analysis);
+      setBulkResolvedOpps({});
     };
+
+    const resolvedOppsList = bulkAnalysis
+      ? [
+          ...bulkAnalysis.ok.map((r) => r.opp),
+          ...Object.values(bulkResolvedOpps).filter(Boolean),
+        ]
+      : [];
 
     return (
       <Modal
         open
         title={isBio ? 'Importar asistencia biométrica' : 'Captura masiva de asistencia'}
         onClose={onClose}
+        maxWidth="max-w-[660px]"
         footer={
           <>
             <Button onClick={onClose}>Cerrar</Button>
             <Button variant="primary" onClick={validateIds}>
-              Validar matrículas
+              Validar matrículas / oportunidades
             </Button>
           </>
         }
@@ -736,13 +1003,15 @@ export function AppModals({
         <NoticeBox className="mb-3">
           Evento: <b>{modal.event}</b> ·{' '}
           {role === 'director' ? 'Campus ECATEPEC' : 'Alcance de tus permisos'}. Se registrará{' '}
-          <b>Sí</b> en la fuente {isBio ? 'biométrica' : 'directores'}.
+          <b>Sí</b> en la fuente {isBio ? 'biométrica' : 'directores'}. Puedes pegar matrículas o
+          IDs de oportunidad (18 caracteres); si una matrícula tiene varias inscripciones activas,
+          te pediremos elegir la oportunidad exacta.
         </NoticeBox>
 
         {isBio && (
           <div className="mb-3">
             <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
-              Archivo CSV (matrícula en primera columna)
+              Archivo CSV (matrícula u oportunidad en primera columna)
             </label>
             <input
               type="file"
@@ -754,10 +1023,11 @@ export function AppModals({
                 const parsed = txt
                   .split(/\r?\n/)
                   .map((l) => l.split(/[,;\t]/)[0].trim().replace(/^"|"$/g, ''))
-                  .filter((x) => x && !/^matr[ií]cula$/i.test(x))
+                  .filter((x) => x && !/^(matr[ií]cula|oportunidad)$/i.test(x))
                   .join('\n');
                 setBulkText(parsed);
-                setBulkPreview(null);
+                setBulkAnalysis(null);
+                setBulkResolvedOpps({});
               }}
               className="w-full rounded-[7px] border border-[#d8e1e9] px-2.5 py-2 text-[13px]"
             />
@@ -765,15 +1035,16 @@ export function AppModals({
         )}
 
         <label className="mb-2 flex flex-col gap-1 text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
-          Matrículas (una por línea o separadas por comas)
+          Matrículas u Oportunidades (una por línea o separadas por comas)
           <textarea
             rows={6}
             value={bulkText}
             onChange={(e) => {
               setBulkText(e.target.value);
-              setBulkPreview(null);
+              setBulkAnalysis(null);
+              setBulkResolvedOpps({});
             }}
-            placeholder={'UTC000001\nUTC000002'}
+            placeholder={'UTC000001\n006000000000000002'}
             className="w-full rounded-[7px] border border-[#d8e1e9] px-3 py-2 font-mono text-[13px] font-normal text-[#13283d]"
           />
         </label>
@@ -789,34 +1060,72 @@ export function AppModals({
                   .map((r) => r.id)
                   .join('\n') + '\nUTC999999',
               );
-              setBulkPreview(null);
+              setBulkAnalysis(null);
+              setBulkResolvedOpps({});
             }}
           >
             Usar datos de ejemplo
           </Button>
         </div>
 
-        {bulkPreview && (
-          <div className="rounded-[9px] border border-[#c5d9ed] bg-[#f4f9ff] p-3.5">
+        {bulkAnalysis && (
+          <div className="space-y-3 rounded-[9px] border border-[#c5d9ed] bg-[#f4f9ff] p-3.5">
             <div className="text-[13px] text-[#13283d]">
-              <b>{bulkPreview.valid.length} listos para registrar</b>
+              <b>{resolvedOppsList.length} oportunidades listas para registrar</b>
               <div className="mt-1 text-[12px] text-[#5f7286]">
-                {bulkPreview.already} ya confirmados · {bulkPreview.duplicate} duplicados ·{' '}
-                {bulkPreview.invalid} fuera de alcance · {bulkPreview.review} requieren revisión
-                {bulkPreview.recompra > 0
-                  ? ` · ${bulkPreview.recompra} Recompra (RI) excluidos`
+                {bulkAnalysis.ok.length} inequívocas · {bulkAnalysis.ambiguous.length} ambiguas ·{' '}
+                {bulkAnalysis.already.length} ya confirmadas · {bulkAnalysis.duplicates} duplicados ·{' '}
+                {bulkAnalysis.notFound.length} fuera de alcance · {bulkAnalysis.outOfWindow.length} fuera de ventana
+                {bulkAnalysis.recompra.length > 0
+                  ? ` · ${bulkAnalysis.recompra.length} Recompra (RI) excluidos`
                   : ''}
               </div>
             </div>
-            {bulkPreview.valid.length > 0 && (
-              <div className="mt-3">
+
+            {bulkAnalysis.ambiguous.length > 0 && (
+              <div className="rounded-[8px] border border-[#e2c287] bg-[#fffaf0] p-3">
+                <div className="mb-2 text-[12px] font-bold text-[#92600d]">
+                  Reconciliación de matrículas ambiguas ({bulkAnalysis.ambiguous.length})
+                </div>
+                <div className="space-y-2">
+                  {bulkAnalysis.ambiguous.map((amb) => (
+                    <div
+                      key={amb.token}
+                      className="rounded-[7px] border border-[#eedbb7] bg-white p-2.5 text-[12px]"
+                    >
+                      <div className="mb-1 font-mono font-bold text-[#13283d]">
+                        {amb.token} · {amb.matches.length} inscripciones activas
+                      </div>
+                      <select
+                        value={bulkResolvedOpps[amb.token] || ''}
+                        onChange={(e) =>
+                          setBulkResolvedOpps((prev) => ({
+                            ...prev,
+                            [amb.token]: e.target.value,
+                          }))
+                        }
+                        className="w-full rounded-[6px] border border-[#d8e1e9] bg-white px-2.5 py-1.5 text-[12px] text-[#13283d]"
+                      >
+                        <option value="">Omitir (no registrar hasta elegir oportunidad)</option>
+                        {amb.matches.map((m) => (
+                          <option key={m.opp} value={m.opp}>
+                            {m.opp} · {m.campus} · {m.period} · {m.program} ({m.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {resolvedOppsList.length > 0 && (
+              <div>
                 <Button
                   variant="primary"
-                  onClick={() =>
-                    onApplyBulk(modal.source, modal.event, bulkPreview.valid)
-                  }
+                  onClick={() => onApplyBulk(modal.source, modal.event, resolvedOppsList)}
                 >
-                  Confirmar {bulkPreview.valid.length} registros
+                  Confirmar {resolvedOppsList.length} registros
                 </Button>
               </div>
             )}
@@ -826,34 +1135,58 @@ export function AppModals({
     );
   }
 
-  // 5. POSTVENTA CASE MODAL
+  // 5. POSTVENTA CASE MODAL (V0.8: accurate delivery badge, separate evidences, anti-double-click, no auto PV-status change)
   if (modal.type === 'pvCase') {
     const r = scoped.find((x) => x.opp === modal.opp && !x.absent);
     if (!r) return null;
     const task = state.teamTasks[r.opp];
     const isDirector = role === 'director';
-    const history = (task?.history || []).filter((e) => !isDirector || !e.internal);
+    const history = filterVisibleTaskHistory(task?.history || [], role);
+    const pvStatus = getPvStatus(r, state.pvDemoContact);
+    const dirAtt = r.att[ev]?.director || 'Pendiente';
+    const bioAtt = r.att[ev]?.bio || 'Pendiente';
+    const autoAtt = r.automationAtt?.[ev] || 'Pendiente';
+    const ts = r.attTimestamps?.[ev];
+
+    const deliveryLabel = task
+      ? task.deliveryConfirmed && task.deliveryMode === 'remote'
+        ? 'Recibido por Postventa'
+        : 'Guardado en este navegador'
+      : null;
 
     return (
       <Modal
         open
         title="Seguimiento de Postventa"
         onClose={onClose}
+        maxWidth="max-w-[600px]"
         footer={
           isDirector ? (
             <>
               <Button onClick={onClose}>Cerrar</Button>
               <Button
                 variant="primary"
-                onClick={() => {
+                disabled={pvSending}
+                onClick={async () => {
+                  if (pvSending) return;
                   if (!pvNote.trim()) {
                     onToast('Escribe lo que confirmó el campus');
                     return;
                   }
-                  onSendCampusNotice(r.opp, pvNote.trim());
+                  setPvSending(true);
+                  try {
+                    await onSendCampusNotice(r.opp, pvNote.trim());
+                  } finally {
+                    setPvSending(false);
+                  }
                 }}
               >
-                Avisar a Postventa
+                <Send className="h-3.5 w-3.5" />
+                {pvSending
+                  ? 'Enviando aviso…'
+                  : task
+                    ? 'Agregar nuevo aviso a Postventa'
+                    : 'Avisar a Postventa'}
               </Button>
             </>
           ) : task ? (
@@ -870,20 +1203,75 @@ export function AppModals({
           )
         }
       >
-        <h3 className="m-0 text-[17px] font-bold text-[#13283d]">{r.name}</h3>
-        <p className="mt-0.5 mb-3 font-mono text-[12.5px] text-[#5f7286]">
-          {r.id} · {r.campus}
-        </p>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="m-0 text-[17px] font-bold text-[#13283d]">{r.name}</h3>
+            <p className="mt-0.5 mb-0 font-mono text-[12px] text-[#5f7286]">
+              {r.id} · {r.campus} · Opp: {r.opp}
+            </p>
+          </div>
+          {deliveryLabel && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[11px] font-semibold ${
+                deliveryLabel === 'Recibido por Postventa'
+                  ? 'bg-[#e6f5ef] text-[#12664a]'
+                  : 'bg-[#edf2f7] text-[#455a70]'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {deliveryLabel}
+            </span>
+          )}
+        </div>
 
-        <NoticeBox className="mb-3">
-          Inscripción: <b>{r.status}</b> · Postventa:{' '}
-          <b>{getPvStatus(r, state.pvDemoContact)}</b>
-        </NoticeBox>
+        {/* Both evidences clearly separated */}
+        <div className="mb-3 grid grid-cols-1 gap-2 rounded-[9px] border border-[#e0e8f1] bg-[#f7faff] p-3 text-[12px] sm:grid-cols-2">
+          <div>
+            <span className="block text-[10.5px] font-bold uppercase text-[#5f7286]">
+              Estatus de inscripción y Postventa
+            </span>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <StatusBadge value={r.status} />
+              <span className="font-semibold text-[#13283d]">PV: {pvStatus}</span>
+            </div>
+            {r.pvUpdatedAt && (
+              <div className="mt-0.5 text-[10.5px] text-[#6d8094] tabular-nums">
+                Actualizado PV: {formatDateMX(r.pvUpdatedAt)}
+              </div>
+            )}
+          </div>
+          <div>
+            <span className="block text-[10.5px] font-bold uppercase text-[#5f7286]">
+              Evidencia de asistencia · {ev}
+            </span>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <span>Dir:</span> <StatusBadge value={dirAtt} />
+              <span>Bio:</span> <StatusBadge value={bioAtt} />
+              {autoAtt !== 'Pendiente' && (
+                <>
+                  <span>Auto:</span> <StatusBadge value={autoAtt} />
+                </>
+              )}
+            </div>
+            {(ts?.director || ts?.bio) && (
+              <div className="mt-0.5 text-[10.5px] text-[#6d8094] tabular-nums">
+                {ts?.director ? `Dir: ${ts.director}` : ''}
+                {ts?.director && ts?.bio ? ' · ' : ''}
+                {ts?.bio ? `Bio: ${ts.bio}` : ''}
+              </div>
+            )}
+          </div>
+        </div>
 
         {task && (
-          <div className="mb-3 flex items-center gap-2 text-[13px]">
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-[13px]">
             <b className="font-mono text-[#1764ce]">{task.folio}</b>
             <StatusBadge value={task.state} />
+            {showAdvisor && (
+              <span className="text-[12px] text-[#5f7286]">
+                · Responsable: <b className="text-[#13283d]">{task.owner || 'Sin asignar'}</b>
+              </span>
+            )}
           </div>
         )}
 
@@ -892,56 +1280,78 @@ export function AppModals({
             {history.map((e, i) => (
               <div
                 key={`${e.at}-${i}`}
-                className="border-l-[3px] border-[#c2d9ed] pl-3 py-1 text-[12.5px]"
+                className="rounded-[8px] border border-[#e3ebf3] bg-[#fafcff] px-3 py-2 text-[12.5px]"
               >
-                <div>
-                  <b>{e.kind}</b> ·{' '}
-                  {isDirector
-                    ? e.kind === 'Aviso de campus'
-                      ? 'Campus'
-                      : 'Postventa'
-                    : e.actor}{' '}
-                  · <span className="text-[#5f7286]">{formatDateMX(e.at)}</span>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span>
+                    <b className="text-[#13283d]">{e.kind}</b> · {e.actor}
+                  </span>
+                  <span className="text-[11px] text-[#5f7286] tabular-nums">
+                    {formatDateMX(e.at)}
+                  </span>
                 </div>
                 <p className="mt-1 mb-0 whitespace-pre-wrap text-[#13283d]">{e.text}</p>
               </div>
             ))}
           </div>
         ) : (
-          <p className="mb-4 text-[13px] text-[#5f7286]">Sin avisos del campus.</p>
+          <p className="mb-4 text-[13px] text-[#5f7286]">
+            Aún no hay avisos del campus para esta oportunidad.
+          </p>
         )}
 
         {isDirector && (
-          <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
-            ¿Qué confirmó el campus?
-            <textarea
-              rows={3}
-              maxLength={500}
-              value={pvNote}
-              onChange={(e) => setPvNote(e.target.value)}
-              placeholder="Ej. El alumno acudió a plantel y confirmó asistencia en horario sabatino…"
-              className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal text-[#13283d]"
-            />
-          </label>
+          <>
+            <NoticeBox className="mb-3">
+              Este aviso notifica al equipo de Postventa sin modificar automáticamente su estatus
+              oficial ({pvStatus}). Si envías otro aviso sobre el mismo alumno, se añade al mismo
+              folio {task ? task.folio : 'sin duplicar el caso'}.
+            </NoticeBox>
+            <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
+              ¿Qué confirmó el campus?
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={pvNote}
+                onChange={(e) => setPvNote(e.target.value)}
+                placeholder="Ej. El alumno acudió presencialmente a plantel hoy; confirmó horario y entregó teléfono actualizado…"
+                className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal text-[#13283d]"
+              />
+            </label>
+          </>
         )}
       </Modal>
     );
   }
 
-  // 6. POSTVENTA TASK MODAL (with live conflict banner!)
+  // 6. POSTVENTA TASK MODAL (V0.8: Team Leader scoped reassignment + public/internal reply + PV status update + conflict banner)
   if (modal.type === 'task') {
     const task = state.teamTasks[modal.opp];
     if (!task) return null;
-    const isSupervisor = role !== 'advisor';
-    const canEdit = isSupervisor || task.owner === teamAdvisor;
+    const rec = state.records.find((x) => x.opp === modal.opp);
+    const isSupervisorOrAdmin = role === 'supervisor' || role === 'admin';
+    const isTeamLeader = role === 'team_leader';
+    const tlScope = isTeamLeader
+      ? getTeamMembersForLeader(teamAdvisor, state.teams, state.teamUsers)
+      : null;
+    const canReassign = isSupervisorOrAdmin || isTeamLeader;
+    const canEdit =
+      isSupervisorOrAdmin ||
+      (isTeamLeader &&
+        (!task.owner ||
+          (tlScope?.members || []).some((m) => userKey(m) === userKey(task.owner)))) ||
+      task.owner === teamAdvisor;
     const roster = getRoster(state.teamUsers);
+    const assignableRoster = isTeamLeader ? tlScope?.members || [] : roster;
     const hasRemoteConflict = task.revision !== modal.openedRevision;
+    const currentPvStatus = rec ? getPvStatus(rec, state.pvDemoContact) : '';
 
     return (
       <Modal
         open
-        title={task.folio}
+        title={`${task.folio} · Gestión Postventa`}
         onClose={onClose}
+        maxWidth="max-w-[660px]"
         footer={
           canEdit ? (
             <>
@@ -953,12 +1363,32 @@ export function AppModals({
                   if (
                     taskState === 'Resuelta' &&
                     task.state !== 'Resuelta' &&
-                    !taskReply.trim()
+                    (!taskReply.trim() || taskReplyInternal)
                   ) {
-                    onToast('Indica la resolución para el campus');
+                    onToast(
+                      'Para marcar como Resuelta escribe una respuesta visible para el campus',
+                    );
                     return;
                   }
-                  onSaveTask(task.opp, taskOwner, taskState, taskReply.trim());
+                  if (
+                    taskOwner !== task.owner &&
+                    !canReassignTask(role, teamAdvisor, taskOwner, state.teams, state.teamUsers)
+                  ) {
+                    onToast('No tienes permiso para asignar este caso fuera de tu equipo');
+                    return;
+                  }
+                  const changedPv =
+                    taskPvStatus && taskPvStatus !== currentPvStatus
+                      ? (taskPvStatus as PostventaStatus)
+                      : undefined;
+                  onSaveTask(
+                    task.opp,
+                    taskOwner,
+                    taskState,
+                    taskReply.trim(),
+                    taskReplyInternal,
+                    changedPv,
+                  );
                 }}
               >
                 Guardar cambios
@@ -991,12 +1421,16 @@ export function AppModals({
         )}
 
         <div className="mb-4 grid gap-0.5 rounded-[8px] bg-[#f1f6fb] px-4 py-3">
-          <strong className="text-[16.5px] text-[#13283d]">{task.name}</strong>
-          <span className="font-mono text-[12.5px] text-[#5f7286]">
-            {task.student} · {task.campus}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-[16.5px] text-[#13283d]">{task.name}</strong>
+            <StatusBadge value={task.state} />
+          </div>
+          <span className="font-mono text-[12px] text-[#5f7286]">
+            {task.student} · {task.campus} · Opp: {task.opp}
           </span>
           <small className="text-[12px] text-[#5f7286]">
-            {task.owner || 'Sin asignar'} · {task.state}
+            Responsable: <b className="text-[#13283d]">{task.owner || 'Sin asignar'}</b>
+            {currentPvStatus ? ` · Estatus Postventa actual: ${currentPvStatus}` : ''}
           </small>
         </div>
 
@@ -1004,19 +1438,25 @@ export function AppModals({
           {task.history.map((h, i) => (
             <li
               key={`${h.at}-${i}`}
-              className="border-l-[3px] border-[#c2d9ed] pl-3 py-1 text-[12.5px]"
+              className="rounded-[8px] border border-[#e3ebf3] bg-[#fafcff] px-3 py-2 text-[12.5px]"
             >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <b>{h.kind}</b>
-                {h.internal && (
-                  <span className="rounded bg-[#edf2f7] px-1.5 py-0.5 text-[10px] font-semibold text-[#52657b]">
-                    Interno
-                  </span>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <b className="text-[#13283d]">{h.kind}</b>
+                  {h.internal ? (
+                    <span className="rounded bg-[#edf2f7] px-1.5 py-0.5 text-[10px] font-semibold text-[#52657b]">
+                      Solo interno (oculto a campus)
+                    </span>
+                  ) : (
+                    <span className="rounded bg-[#e6f5ef] px-1.5 py-0.5 text-[10px] font-semibold text-[#12664a]">
+                      Visible para campus
+                    </span>
+                  )}
+                </div>
+                <small className="text-[11px] text-[#5f7286] tabular-nums">
+                  {h.actor} · {formatDateMX(h.at)}
+                </small>
               </div>
-              <small className="block text-[11.5px] text-[#5f7286]">
-                {h.actor} · {formatDateMX(h.at)}
-              </small>
               <p className="mt-1 mb-0 whitespace-pre-wrap text-[#13283d]">{h.text}</p>
             </li>
           ))}
@@ -1024,16 +1464,16 @@ export function AppModals({
 
         {canEdit && (
           <div className="grid grid-cols-1 gap-3 border-t border-[#e2e9f0] pt-4 sm:grid-cols-2">
-            {isSupervisor && (
+            {canReassign && (
               <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
-                Responsable
+                Responsable {isTeamLeader && tlScope ? `(${tlScope.teamName})` : ''}
                 <select
                   value={taskOwner}
                   onChange={(e) => setTaskOwner(e.target.value)}
                   className="rounded-[7px] border border-[#bdcbd8] bg-white px-3 py-2 text-[13px] font-normal"
                 >
-                  <option value="">Sin asignar</option>
-                  {roster.map((name) => (
+                  {isSupervisorOrAdmin && <option value="">Sin asignar</option>}
+                  {assignableRoster.map((name) => (
                     <option key={name} value={name}>
                       {name}
                     </option>
@@ -1043,7 +1483,7 @@ export function AppModals({
             )}
 
             <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
-              Estado
+              Estado de la tarea
               <select
                 value={taskState}
                 onChange={(e) => setTaskState(e.target.value as TeamTaskState)}
@@ -1057,26 +1497,65 @@ export function AppModals({
               </select>
             </label>
 
-            <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d] sm:col-span-2">
-              Respuesta visible para el campus
+            {rec && onUpdatePvStatus && (
+              <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d] sm:col-span-2">
+                Estatus oficial de Postventa (solo lo actualiza Postventa)
+                <select
+                  value={taskPvStatus}
+                  onChange={(e) => setTaskPvStatus(e.target.value as PostventaStatus)}
+                  className="rounded-[7px] border border-[#bdcbd8] bg-white px-3 py-2 text-[13px] font-normal"
+                >
+                  {PV_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div className="sm:col-span-2">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[#13283d]">
+                  {taskReplyInternal
+                    ? 'Nota interna de Postventa (no visible para el Director)'
+                    : 'Respuesta visible para el campus (sin mostrar tu nombre al Director)'}
+                </span>
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] font-semibold text-[#455a70]">
+                  <input
+                    type="checkbox"
+                    checked={taskReplyInternal}
+                    onChange={(e) => setTaskReplyInternal(e.target.checked)}
+                    className="accent-[#1764ce]"
+                  />
+                  Guardar como nota interna
+                </label>
+              </div>
               <textarea
                 rows={3}
                 maxLength={500}
                 value={taskReply}
                 onChange={(e) => setTaskReply(e.target.value)}
-                placeholder="Explica la acción realizada o la confirmación para el campus…"
+                placeholder={
+                  taskReplyInternal
+                    ? 'Comentario interno para equipo o Supervisor…'
+                    : 'Explica la acción realizada o la confirmación que verá el Director…'
+                }
                 className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal"
               />
-            </label>
+            </div>
           </div>
         )}
       </Modal>
     );
   }
 
-  // 7. MANAGE POSTVENTA ADVISORS MODAL
+  // 7. MANAGE POSTVENTA ADVISORS & TEAMS MODAL (V0.8: alta/baja + team assignment + TL support)
   if (modal.type === 'manageTeam') {
-    const roster = getRoster(state.teamUsers);
+    const allUsers = Object.values(state.teamUsers).sort((a, b) =>
+      a.name.localeCompare(b.name, 'es'),
+    );
+    const activeCount = allUsers.filter((u) => u.active !== false).length;
     const knownSources = Array.from(
       new Set(
         state.records
@@ -1091,45 +1570,44 @@ export function AppModals({
       const src = advSource.trim() || name;
       if (
         !name ||
-        advisorFor(name, state.teamUsers) ||
-        advisorFor(src, state.teamUsers) ||
+        state.teamUsers[userKey(name)] ||
         [name, src].some((v) => userKey(v) === 'sin asignar')
       ) {
-        onToast('El nombre o el identificador ya está en uso o es inválido');
+        onToast('El nombre ya está registrado o es inválido');
         return;
       }
-      onCreateAdvisor(name, src);
+      onCreateAdvisor(name, src, advTeam || state.teams[0]?.name, advRole);
     };
 
     return (
       <Modal
         open
-        title="Usuarios de Postventa"
+        title="Equipos y usuarios de Postventa (Alta / Baja)"
         onClose={onClose}
-        maxWidth="max-w-[540px]"
+        maxWidth="max-w-[620px]"
         footer={<Button onClick={onClose}>Cerrar</Button>}
       >
-        <form onSubmit={handleSubmit} className="mb-5 grid gap-3">
+        <form onSubmit={handleSubmit} className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
-            Nombre del asesor
+            Nombre del usuario
             <input
               required
               maxLength={100}
               value={advName}
               onChange={(e) => setAdvName(e.target.value)}
-              placeholder="Nombre que verá el equipo"
+              placeholder="Ej. Asesor F"
               className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal"
             />
           </label>
 
           <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
-            Asesor en la base
+            Identificador en base Salesforce
             <input
               list="utc-source-advisors"
               maxLength={100}
               value={advSource}
               onChange={(e) => setAdvSource(e.target.value)}
-              placeholder="Ej. Asesor A (o dejar vacío para usar el mismo nombre)"
+              placeholder="Ej. Asesor F (o vacío = mismo nombre)"
               className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal"
             />
             <datalist id="utc-source-advisors">
@@ -1139,33 +1617,79 @@ export function AppModals({
             </datalist>
           </label>
 
-          <p className="m-0 text-[12px] text-[#5f7286]">
-            El valor de la columna Asesor vincula las matrículas con su bandeja y asigna automáticamente tareas pendientes sin dueño.
+          <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
+            Equipo asignado
+            <select
+              value={advTeam}
+              onChange={(e) => setAdvTeam(e.target.value)}
+              className="w-full rounded-[7px] border border-[#bdcbd8] bg-white px-3 py-2 text-[13px] font-normal"
+            >
+              {state.teams.map((tm) => (
+                <option key={tm.id} value={tm.name}>
+                  {tm.name} (TL: {tm.leader})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
+            Rol en Postventa
+            <select
+              value={advRole}
+              onChange={(e) => setAdvRole(e.target.value as 'advisor' | 'team_leader')}
+              className="w-full rounded-[7px] border border-[#bdcbd8] bg-white px-3 py-2 text-[13px] font-normal"
+            >
+              <option value="advisor">Asesor de Postventa</option>
+              <option value="team_leader">Team Leader</option>
+            </select>
+          </label>
+
+          <p className="m-0 text-[12px] text-[#5f7286] sm:col-span-2">
+            Al dar de alta un asesor se asignan automáticamente los avisos pendientes sin dueño que
+            coincidan con su identificador. Al darlo de baja, sus casos abiertos regresan a la cola
+            Sin asignar del Supervisor.
           </p>
 
-          <div>
+          <div className="sm:col-span-2">
             <Button type="submit" variant="primary">
-              Dar de alta
+              Dar de alta en Postventa
             </Button>
           </div>
         </form>
 
         <h3 className="mb-2 text-[14px] font-bold text-[#13283d]">
-          Asesores activos · {roster.length}
+          Plantilla Postventa · {activeCount} activos de {allUsers.length}
         </h3>
-        {roster.length > 0 ? (
-          <ul className="m-0 list-none space-y-2 p-0">
-            {roster.map((name) => {
-              const u = state.teamUsers[userKey(name)];
+        {allUsers.length > 0 ? (
+          <ul className="utc-scroll m-0 max-h-[34vh] list-none space-y-2 overflow-y-auto p-0">
+            {allUsers.map((u) => {
+              const isActive = u.active !== false;
               return (
                 <li
-                  key={name}
-                  className="border-l-[3px] border-[#c2d9ed] pl-3 py-1 text-[13px]"
+                  key={u.name}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#e2e9f0] bg-[#fafcff] px-3 py-2 text-[12.5px]"
                 >
-                  <b className="block text-[#13283d]">{name}</b>
-                  <span className="text-[12px] text-[#5f7286]">
-                    Vinculado a: {u?.source}
-                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <b className="text-[#13283d]">{u.name}</b>
+                      <span className="rounded bg-[#e9f0f8] px-1.5 py-0.5 text-[10px] font-semibold text-[#355575]">
+                        {u.role === 'team_leader' ? 'Team Leader' : 'Asesor'}
+                      </span>
+                      <StatusBadge value={isActive ? 'Activo' : 'Baja'} />
+                    </div>
+                    <span className="text-[11.5px] text-[#5f7286]">
+                      {u.team || 'Sin equipo'} · Base: {u.source}
+                    </span>
+                  </div>
+                  {onToggleAdvisor && (
+                    <Button
+                      size="sm"
+                      variant={isActive ? 'no' : 'yes'}
+                      onClick={() => onToggleAdvisor(u.name, !isActive)}
+                    >
+                      {isActive ? 'Dar de baja' : 'Reactivar'}
+                    </Button>
+                  )}
                 </li>
               );
             })}
@@ -1179,13 +1703,18 @@ export function AppModals({
     );
   }
 
-  // 8. NEW TICKET MODAL
+  // 8. NEW TICKET MODAL (V0.8: opportunity disambiguator when matrícula has >1 enrollment)
   if (modal.type === 'newTicket') {
     const scopedNi = scoped.filter((r) => !r.recompra);
+    const matchingOpps = tStudent.trim()
+      ? findOpportunitiesByMatricula(state.records, tStudent.trim(), role).filter((r) => !r.recompra)
+      : [];
+    const directByOpp = scoped.find((r) => r.opp === tStudent.trim());
+
     return (
       <Modal
         open
-        title="Nueva incidencia"
+        title="Nueva incidencia Banner"
         onClose={onClose}
         maxWidth="max-w-[560px]"
         footer={
@@ -1194,9 +1723,15 @@ export function AppModals({
             <Button
               variant="primary"
               onClick={() => {
-                const match = scoped.find(
-                  (r) => r.id === tStudent.trim().toUpperCase(),
-                );
+                const match =
+                  (tSelectedOpp ? scoped.find((r) => r.opp === tSelectedOpp) : undefined) ||
+                  directByOpp ||
+                  (matchingOpps.length === 1 ? matchingOpps[0] : undefined) ||
+                  scoped.find((r) => r.id === tStudent.trim().toUpperCase());
+                if (matchingOpps.length > 1 && !tSelectedOpp) {
+                  onToast('Selecciona la oportunidad exacta de esta matrícula');
+                  return;
+                }
                 if (match?.recompra) {
                   onToast(
                     'Esta matrícula es Recompra (RI): solo informativo, no aplica para tickets Banner',
@@ -1207,7 +1742,7 @@ export function AppModals({
                   onToast('Indica una matrícula NI de tu alcance y una descripción');
                   return;
                 }
-                onCreateTicket(match.id, tType, tPriority, tNote.trim(), tEvidence);
+                onCreateTicket(match.opp, tType, tPriority, tNote.trim(), tEvidence);
               }}
             >
               Crear folio
@@ -1217,14 +1752,35 @@ export function AppModals({
       >
         <div className="grid gap-3">
           <label className="flex flex-col gap-1 text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
-            Matrícula
+            Matrícula u Oportunidad
             <input
               value={tStudent}
-              onChange={(e) => setTStudent(e.target.value)}
+              onChange={(e) => {
+                setTStudent(e.target.value);
+                setTSelectedOpp('');
+              }}
               placeholder={scopedNi[0]?.id || 'UTC000001'}
               className="w-full rounded-[7px] border border-[#d8e1e9] px-3 py-2 font-mono text-[13px] font-normal text-[#13283d]"
             />
           </label>
+
+          {matchingOpps.length > 1 && (
+            <label className="flex flex-col gap-1 text-[11px] font-bold uppercase tracking-wide text-[#92600d]">
+              Oportunidad exacta ({matchingOpps.length} inscripciones para esta matrícula)
+              <select
+                value={tSelectedOpp}
+                onChange={(e) => setTSelectedOpp(e.target.value)}
+                className="w-full rounded-[7px] border border-[#e2c287] bg-[#fffaf0] px-3 py-2 text-[12.5px] font-normal text-[#13283d]"
+              >
+                <option value="">Selecciona la oportunidad…</option>
+                {matchingOpps.map((o) => (
+                  <option key={o.opp} value={o.opp}>
+                    {o.opp} · {o.campus} · {o.period} · {o.program} ({o.status})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
@@ -1609,8 +2165,9 @@ export function AppModals({
     );
   }
 
-  // 12. SALESFORCE CUT MODAL
+  // 12. SALESFORCE CUT MODAL (V0.8: catalog alias normalization, unmapped report, 11,821-row operational generator, chunk progress & retry)
   if (modal.type === 'cut') {
+    const budget = estimateLocalStorageBudget(roomId);
     const loadTable = (rows: string[][], markFull = false) => {
       if (rows.length < 2) {
         onToast('No hay filas de datos');
@@ -1683,33 +2240,102 @@ export function AppModals({
       );
     };
 
+    const generateOperationalScaleSample = (count = 11821) => {
+      const codedTurns = ['MATU~ MATUTINO', 'VESP~ VESPERTINO', 'NOCT~ NOCTURNO', 'SABA~ SABATINO', 'DOMI~ DOMINICAL'];
+      const docVals = ['Completos', 'Completos', 'Completos', 'Incompletos', 'Faltantes'];
+      const header = ALL_IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]);
+      const rows: string[][] = [header];
+      // Preserve current active records first so ECATEPEC pilot baseline stays traceable
+      for (const r of state.records.filter((x) => !x.absent)) {
+        rows.push(
+          ALL_IMPORT_FIELDS.map((k) =>
+            k === 'recompra'
+              ? formatRecompraLabel(r.recompra)
+              : k === 'termsAccepted'
+                ? formatTermsAcceptedLabel(r.termsAccepted)
+                : String(r[k]),
+          ),
+        );
+      }
+      const campusNames = state.campuses.map((c) => c[0]);
+      let seq = state.records.length + 100;
+      while (rows.length - 1 < count) {
+        seq++;
+        const opp = '006' + String(seq).padStart(15, '0');
+        // Intentionally create occasional multi-opp same matrícula to validate disambiguation
+        const mat =
+          seq % 400 === 0
+            ? 'UTC' + String(seq - 1).padStart(6, '0')
+            : 'UTC' + String(seq).padStart(6, '0');
+        const camp = campusNames[seq % campusNames.length];
+        const prog = PROGRAMS[seq % PROGRAMS.length];
+        const lvl = LEVELS[seq % LEVELS.length];
+        const trn = codedTurns[seq % codedTurns.length];
+        const per = PERIODS[seq % PERIODS.length];
+        const st = ACADEMIC_STATUSES[seq % ACADEMIC_STATUSES.length];
+        const adv = ADVISORS[seq % ADVISORS.length];
+        const isRi = seq % 11 === 0;
+        const doc = docVals[seq % docVals.length];
+        const tyc = seq % 5 !== 0 ? 'Aceptado' : 'Pendiente';
+        rows.push([
+          opp,
+          mat,
+          `Alumno operativo ${seq}`,
+          camp,
+          prog,
+          lvl,
+          trn,
+          per,
+          st,
+          adv,
+          isRi ? 'Verdadero' : 'Falso',
+          doc,
+          tyc,
+        ]);
+      }
+      loadTable(rows, true);
+      onToast(`Corte operativo sintético generado (${fmt(count)} filas con alias codificados)`);
+    };
+
+    const estimatedBytes = cutPreview ? measurePayloadBytes(cutPreview.incoming) : 0;
+    const isBusyCut =
+      cutProgress && (cutProgress.phase === 'chunking' || cutProgress.phase === 'committing');
+
     return (
       <Modal
         open
-        title="Validar corte Salesforce"
-        onClose={onClose}
-        maxWidth="max-w-[820px]"
-        footer={<Button onClick={onClose}>Cerrar</Button>}
+        title="Validar corte Salesforce (carga por lotes)"
+        onClose={() => {
+          if (!isBusyCut) onClose();
+        }}
+        maxWidth="max-w-[860px]"
+        footer={
+          <Button disabled={Boolean(isBusyCut)} onClick={onClose}>
+            Cerrar
+          </Button>
+        }
       >
         <NoticeBox className="mb-3">
-          Identificador: oportunidad de 18 caracteres. Las columnas opcionales{' '}
-          <b>Estatus de documentos</b> (Completos / Incompletos / Faltantes),{' '}
-          <b>Términos y condiciones</b> (Aceptado / Pendiente o Verdadero / Falso) y{' '}
-          <b>Recompra</b> se mapean automáticamente si vienen en tu archivo.
+          Identificador oficial: <b>Oportunidad de 18 caracteres</b> (se admiten varias
+          inscripciones con la misma matrícula si tienen oportunidad distinta). Los alias de
+          catálogo (ej. <code>MATU~ MATUTINO</code>, <code>LOS REYES</code>) se normalizan
+          automáticamente. Espacio local libre aprox.:{' '}
+          <b>{(budget.remainingBytes / 1024 / 1024).toFixed(2)} MB</b>.
         </NoticeBox>
 
         <div className="mb-3">
           <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-[#5f7286]">
-            CSV ficticio con encabezados
+            CSV ficticio con encabezados (soporta hasta 15,000 filas por lotes)
           </label>
           <input
             type="file"
             accept=".csv,.txt"
+            disabled={Boolean(isBusyCut)}
             onChange={async (e) => {
               const file = e.target.files?.[0];
               if (!file) return;
-              if (file.size > 5_000_000) {
-                onToast('Máximo 5 MB en demo');
+              if (file.size > 15_000_000) {
+                onToast('Máximo 15 MB en demo');
                 return;
               }
               try {
@@ -1723,8 +2349,14 @@ export function AppModals({
         </div>
 
         <div className="mb-3 flex flex-wrap gap-2">
-          <Button variant="primary" onClick={generateSample}>
+          <Button variant="primary" disabled={Boolean(isBusyCut)} onClick={generateSample}>
             Generar corte de ejemplo
+          </Button>
+          <Button
+            disabled={Boolean(isBusyCut)}
+            onClick={() => generateOperationalScaleSample(11821)}
+          >
+            Generar corte operativo (11,821 filas)
           </Button>
           <Button onClick={onDownloadTemplate}>Descargar plantilla</Button>
         </div>
@@ -1733,13 +2365,17 @@ export function AppModals({
           <input
             type="checkbox"
             checked={cutFull}
+            disabled={Boolean(isBusyCut)}
             onChange={(e) => {
               setCutFull(e.target.checked);
               setCutPreview(null);
             }}
             className="h-4 w-4 accent-[#1764ce]"
           />
-          <span>Es un corte completo de todos los planteles y periodos de esta demo</span>
+          <span>
+            Es un corte completo de todos los planteles y periodos (si se desmarca, es actualización
+            parcial y no marca ausentes)
+          </span>
         </label>
 
         {cutHeaders.length > 0 && (
@@ -1765,6 +2401,7 @@ export function AppModals({
                     {isOptional ? `${IMPORT_LABELS[k]} (opcional)` : IMPORT_LABELS[k]}
                     <select
                       value={cutMap[k]}
+                      disabled={Boolean(isBusyCut)}
                       onChange={(e) => {
                         setCutMap({ ...cutMap, [k]: Number(e.target.value) });
                         setCutPreview(null);
@@ -1785,6 +2422,7 @@ export function AppModals({
             <div className="mt-3">
               <Button
                 variant="primary"
+                disabled={Boolean(isBusyCut)}
                 onClick={() =>
                   setCutPreview(
                     validateCutData(
@@ -1793,6 +2431,7 @@ export function AppModals({
                       state.records,
                       state.campuses,
                       cutFull,
+                      state.catalogs,
                     ),
                   )
                 }
@@ -1803,6 +2442,66 @@ export function AppModals({
           </div>
         )}
 
+        {cutProgress && (
+          <div
+            className={`mb-4 rounded-[10px] border p-3.5 text-[12.5px] ${
+              cutProgress.phase === 'error'
+                ? 'border-[#e2b3b8] bg-[#fff5f6] text-[#8f2431]'
+                : 'border-[#b9d4f2] bg-[#f1f7fe] text-[#1d4066]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+              <span>
+                {cutProgress.phase === 'chunking' &&
+                  `Enviando lote ${cutProgress.completedChunks + 1} de ${cutProgress.totalChunks}…`}
+                {cutProgress.phase === 'committing' &&
+                  `Activando versión atómica (${cutProgress.totalChunks} lotes)…`}
+                {cutProgress.phase === 'done' &&
+                  `Corte aplicado en ${cutProgress.totalChunks} lote(s) · ${(cutProgress.totalBytes / 1024).toFixed(0)} KB`}
+                {cutProgress.phase === 'error' &&
+                  `Error en lote ${(cutProgress.failedChunkIndex ?? 0) + 1} de ${cutProgress.totalChunks}`}
+              </span>
+              <span className="tabular-nums">
+                {(cutProgress.bytesSent / 1024 / 1024).toFixed(2)} /{' '}
+                {(cutProgress.totalBytes / 1024 / 1024).toFixed(2)} MB
+              </span>
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/80">
+              <div
+                className={`h-full transition-all ${
+                  cutProgress.phase === 'error' ? 'bg-[#bf3f4a]' : 'bg-[#1764ce]'
+                }`}
+                style={{
+                  width: `${
+                    cutProgress.totalChunks > 0
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            ((cutProgress.phase === 'done'
+                              ? cutProgress.totalChunks
+                              : cutProgress.completedChunks) /
+                              cutProgress.totalChunks) *
+                              100,
+                          ),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+            {cutProgress.error && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span>{cutProgress.error}</span>
+                {onRetryCut && (
+                  <Button size="sm" variant="primary" onClick={onRetryCut}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Reintentar lotes pendientes
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {cutPreview && (
           <div className="rounded-[10px] border border-[#c5d9ed] bg-[#f8fbff] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1810,32 +2509,51 @@ export function AppModals({
                 Vista previa · {cutPreview.full ? 'Corte completo' : 'Actualización parcial'}
               </h3>
               <span className="text-[12px] font-semibold text-[#455a70] tabular-nums">
-                NI operativos: <b className="text-[#13283d]">{fmt(cutPreview.niCount)}</b> ·
-                Recompra (RI): <b className="text-[#355575]">{fmt(cutPreview.recompraCount)}</b>
+                NI: <b className="text-[#13283d]">{fmt(cutPreview.niCount)}</b> · RI:{' '}
+                <b className="text-[#355575]">{fmt(cutPreview.recompraCount)}</b> · Peso est.:{' '}
+                <b>{(estimatedBytes / 1024 / 1024).toFixed(2)} MB</b>
               </span>
             </div>
             <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              <MetricCard label="Nuevos" value={cutPreview.added.length} tone="green" />
-              <MetricCard label="Actualizados" value={cutPreview.changed.length} tone="blue" />
-              <MetricCard label="Sin cambios" value={cutPreview.unchanged} />
+              <MetricCard label="Nuevos" value={fmt(cutPreview.added.length)} tone="green" />
+              <MetricCard label="Actualizados" value={fmt(cutPreview.changed.length)} tone="blue" />
+              <MetricCard label="Sin cambios" value={fmt(cutPreview.unchanged)} />
               <MetricCard
                 label="Ausentes"
-                value={cutPreview.missing.length}
+                value={fmt(cutPreview.missing.length)}
                 hint="No se eliminan"
                 tone="amber"
               />
               <MetricCard
                 label="Errores"
-                value={cutPreview.errors.length}
+                value={fmt(cutPreview.errors.length)}
                 hint="Bloquean la carga"
                 tone="red"
               />
               <MetricCard
-                label="Recompra (RI)"
-                value={cutPreview.recompraCount}
-                hint="Solo informativo"
+                label="Normalizados / Multi-opp"
+                value={`${fmt(cutPreview.normalizedCount)} / ${fmt(cutPreview.multiOppMatriculas)}`}
+                hint="Alias · matrículas compartidas"
               />
             </div>
+
+            {cutPreview.unmappedValues.length > 0 && (
+              <div className="mb-3 rounded-[8px] border border-[#e5d2a7] bg-[#fffaf0] p-2.5 text-[12px] text-[#7c5210]">
+                <strong className="block text-[11.5px] uppercase text-[#92600d]">
+                  Valores fuera de catálogo detectados ({cutPreview.unmappedValues.length})
+                </strong>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {cutPreview.unmappedValues.slice(0, 12).map((u) => (
+                    <span
+                      key={`${u.field}-${u.value}`}
+                      className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-[#13283d] border border-[#ead9b7]"
+                    >
+                      {u.field}: <b>{u.value}</b> ({u.count})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {cutPreview.errors.length > 0 ? (
               <NoticeBox>
@@ -1852,8 +2570,12 @@ export function AppModals({
                     ? 'Los ausentes quedan fuera del corte vigente, nunca se eliminan.'
                     : 'Ningún registro ausente se marcará.'}
                 </NoticeBox>
-                <Button variant="primary" onClick={() => onApplyCut(cutPreview)}>
-                  Aplicar corte validado
+                <Button
+                  variant="primary"
+                  disabled={Boolean(isBusyCut)}
+                  onClick={() => onApplyCut(cutPreview)}
+                >
+                  {isBusyCut ? 'Aplicando corte…' : 'Aplicar corte validado'}
                 </Button>
               </>
             )}

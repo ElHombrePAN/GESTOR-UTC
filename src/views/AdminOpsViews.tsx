@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   CalendarPlus,
+  Database,
   Download,
   FileSpreadsheet,
   Plus,
@@ -15,16 +16,21 @@ import {
   NoticeBox,
   PageHeader,
   Panel,
+  SegmentedControl,
   StatusBadge,
 } from '../components/ui.tsx';
+import { estimateLocalStorageBudget } from '../lib/api.ts';
 import { fmt, pct, rate1 } from '../lib/domain.ts';
 import { DIRECTOR_CAMPUS, formatDateMX, formatDayMX } from '../lib/seed.ts';
 import type {
   AttendanceBatch,
   AttendanceLog,
   CalendarRule,
+  CampusGoal,
+  CatalogStore,
   CutRecord,
   CutSnapshot,
+  DatasetMode,
   DemoUser,
   FieldChangeEntry,
   OfficialSource,
@@ -143,6 +149,7 @@ export function ImportsView({
   records,
   cutHistory,
   lastImport,
+  roomId = 'utc-demo',
   onOpenCut,
   onOpenBio,
   onDownloadTemplate,
@@ -151,6 +158,7 @@ export function ImportsView({
   records: StudentRecord[];
   cutHistory: CutRecord[];
   lastImport: string | null;
+  roomId?: string;
   onOpenCut: () => void;
   onOpenBio: () => void;
   onDownloadTemplate: () => void;
@@ -159,12 +167,13 @@ export function ImportsView({
   const absentCount = records.filter((r) => r.absent).length;
   const activeNiCount = records.filter((r) => !r.absent && !r.recompra).length;
   const activeRiCount = records.filter((r) => !r.absent && r.recompra).length;
+  const storageBudget = estimateLocalStorageBudget(roomId);
 
   return (
     <div>
       <PageHeader
         title="Centro de importaciones"
-        subtitle="Administración exclusiva · valida en vista previa antes de aplicar cualquier actualización."
+        subtitle="Administración exclusiva · soporte para cortes masivos por lotes (11,821+ filas) con validación previa y reversión controlada."
       />
 
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -177,7 +186,7 @@ export function ImportsView({
             <FileSpreadsheet className="h-4 w-4" /> Actualizar base Salesforce
           </strong>
           <small className="mt-1 text-[12px] text-[#dbeafe]">
-            Comparar corte por oportunidad (18 dígitos)
+            Comparar corte por oportunidad (18 dígitos) · carga por lotes
           </small>
         </button>
 
@@ -209,11 +218,11 @@ export function ImportsView({
       </div>
 
       <Panel
-        title="Protección de datos"
-        subtitle="Los cortes no sobrescriben asistencia, tickets, notas ni auditoría."
+        title="Protección de datos y capacidad de carga"
+        subtitle="Los cortes nunca sobrescriben asistencia, tickets, notas ni auditoría; los lotes grandes se dividen automáticamente."
       >
         <NoticeBox className="mb-3">
-          Usa únicamente datos ficticios. Esta demo no es un entorno autorizado para datos estudiantiles reales.
+          Usa únicamente datos ficticios. Si un corte falla o excede el almacenamiento local del navegador, el corte anterior permanece intacto y se informa la causa exacta.
         </NoticeBox>
         <div className="flex justify-between border-b border-[#edf1f5] py-2 text-[13px]">
           <span className="text-[#5f7286]">Último corte de esta sala</span>
@@ -231,17 +240,23 @@ export function ImportsView({
           </span>
           <b className="tabular-nums text-[#355575]">{fmt(activeRiCount)}</b>
         </div>
-        <div className="flex justify-between py-2 text-[13px]">
+        <div className="flex justify-between border-b border-[#edf1f5] py-2 text-[13px]">
           <span className="text-[#5f7286]">
             Oportunidades ausentes del último corte completo
           </span>
           <b className="tabular-nums text-[#13283d]">{fmt(absentCount)}</b>
         </div>
+        <div className="flex justify-between py-2 text-[13px]">
+          <span className="text-[#5f7286]">Uso estimado en almacenamiento local</span>
+          <b className="tabular-nums text-[#355575]">
+            {(storageBudget.usedBytes / 1024).toFixed(1)} KB / {(storageBudget.estimatedLimitBytes / (1024 * 1024)).toFixed(1)} MB
+          </b>
+        </div>
       </Panel>
 
       <Panel
         title="Historial de importaciones"
-        subtitle="Cada lote conserva sus cifras y cambios para reversión controlada."
+        subtitle="Cada lote conserva sus cifras, tamaño, alcance y cambios para reversión controlada."
       >
         {cutHistory.length > 0 ? (
           <div className="utc-scroll overflow-x-auto">
@@ -250,7 +265,7 @@ export function ImportsView({
                 <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Lote</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Fecha</th>
-                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Tipo</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Alcance / Lotes</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right">Altas</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
                     Actualizados
@@ -269,15 +284,23 @@ export function ImportsView({
                     <td className="border-b border-[#edf1f5] px-3 py-2.5 tabular-nums">
                       {formatDateMX(c.date)}
                     </td>
-                    <td className="border-b border-[#edf1f5] px-3 py-2.5">{c.type}</td>
-                    <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums">
-                      {c.added}
+                    <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                      <div>{c.scope === 'partial' ? 'Corte parcial' : 'Corte completo'}</div>
+                      <div className="text-[11px] text-[#66788a]">
+                        {c.chunkCount ? `${c.chunkCount} lotes` : '1 lote'}
+                        {c.payloadBytes
+                          ? ` · ${(c.payloadBytes / 1024).toFixed(0)} KB`
+                          : ''}
+                      </div>
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums">
-                      {c.changed}
+                      {fmt(c.added)}
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums">
-                      {c.missing}
+                      {fmt(c.changed)}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums">
+                      {fmt(c.missing)}
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2.5">
                       <StatusBadge value={c.reversed ? 'Revertida' : 'Aplicada'} />
@@ -402,7 +425,10 @@ export function HistoryView({
                       {l.date}
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">{l.user}</td>
-                    <td className="border-b border-[#edf1f5] px-3 py-2 font-mono">{l.id}</td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 font-mono">
+                      <div>{l.id}</div>
+                      {l.opp && <div className="text-[10px] text-[#7a8fa6]">{l.opp}</div>}
+                    </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">
                       {l.event} / {l.source}
                     </td>
@@ -560,29 +586,64 @@ export function HistoryView({
 export function AdminView({
   users,
   campuses,
+  catalogs,
+  goals = [],
+  datasetMode = 'pilot',
   officialSource,
   onNewUser,
   onToggleUser,
   onResetUserPassword,
   onOfficialSourceChange,
   onNewCampus,
+  onAddCatalogItem,
+  onDatasetModeChange,
   onNavigate,
 }: {
   users: DemoUser[];
   campuses: Array<[string, ZoneName]>;
+  catalogs?: CatalogStore;
+  goals?: CampusGoal[];
+  datasetMode?: DatasetMode;
   officialSource: OfficialSource;
   onNewUser: () => void;
   onToggleUser: (email: string, nextActive: boolean) => void;
   onResetUserPassword: () => void;
   onOfficialSourceChange: (src: OfficialSource) => void;
   onNewCampus: () => void;
+  onAddCatalogItem?: (
+    catalogKey: keyof CatalogStore,
+    label: string,
+    aliases: string[],
+  ) => void;
+  onDatasetModeChange?: (mode: DatasetMode) => void;
   onNavigate: (p: PageId) => void;
 }) {
+  const [catTab, setCatTab] = useState<'campuses' | keyof CatalogStore | 'goals'>('campuses');
+  const [newLabel, setNewLabel] = useState('');
+  const [newAliases, setNewAliases] = useState('');
+
+  const handleSaveCatalogItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddCatalogItem || catTab === 'campuses' || catTab === 'goals') return;
+    const clean = newLabel.trim();
+    if (!clean) return;
+    const aliasList = newAliases
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onAddCatalogItem(catTab, clean, aliasList);
+    setNewLabel('');
+    setNewAliases('');
+  };
+
+  const activeCatalogList =
+    catalogs && catTab !== 'campuses' && catTab !== 'goals' ? catalogs[catTab] || [] : [];
+
   return (
     <div>
       <PageHeader
         title="Administración"
-        subtitle="Control de cuentas simuladas, fuente oficial y catálogo de planteles."
+        subtitle="Control de cuentas, fuente oficial, catálogos multi-marca (21 planteles, alias de turnos/periodos) y escenario de datos."
         actions={
           <Button variant="primary" onClick={onNewUser}>
             <UserPlus className="h-4 w-4" /> Crear usuario
@@ -598,10 +659,42 @@ export function AdminView({
           tone="green"
         />
         <MetricCard
-          label="Deshabilitados"
-          value={users.filter((u) => !u.active).length}
+          label="Planteles configurados"
+          value={campuses.length}
+          hint="Base histórica completa"
+          tone="blue"
         />
       </div>
+
+      {onDatasetModeChange && (
+        <Panel
+          title="Escenario de demostración y escala"
+          subtitle="Alterna entre la base piloto comparable (Ecatepec 58 NI + 21 planteles) y el conjunto sintético de 90 días / 15,000 registros."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-[12.5px] text-[#355575]">
+              <Database className="h-4 w-4 text-[#1764ce]" />
+              <span>
+                Escenario activo:{' '}
+                <b>
+                  {datasetMode === 'scale90d'
+                    ? 'Operación 90 días · 15,000 registros'
+                    : 'Base piloto · 21 planteles (Ecatepec 58 NI)'}
+                </b>
+              </span>
+            </div>
+            <SegmentedControl
+              ariaLabel="Cambiar escenario de datos"
+              value={datasetMode}
+              onChange={onDatasetModeChange}
+              options={[
+                { value: 'pilot', label: 'Base piloto (21 planteles)' },
+                { value: 'scale90d', label: '90 días · 15,000 reg.' },
+              ]}
+            />
+          </div>
+        </Panel>
+      )}
 
       <Panel
         title="Usuarios del sistema"
@@ -674,32 +767,163 @@ export function AdminView({
       </Panel>
 
       <Panel
-        title="Catálogo de planteles"
-        subtitle={`${campuses.length} planteles de muestra · los nombres no constituyen un catálogo oficial.`}
+        title="Catálogos institucionales, alias y metas"
+        subtitle="Estructura multi-marca administrable: normaliza turnos codificados (ej. MATU~ MATUTINO), periodos (202742, 202720) y planteles."
         action={
-          <Button size="sm" onClick={onNewCampus}>
-            <Plus className="h-3.5 w-3.5" /> Agregar campus
-          </Button>
+          catTab === 'campuses' ? (
+            <Button size="sm" onClick={onNewCampus}>
+              <Plus className="h-3.5 w-3.5" /> Agregar campus
+            </Button>
+          ) : undefined
         }
       >
-        <div className="utc-scroll overflow-x-auto">
-          <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
-            <thead>
-              <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
-                <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Campus</th>
-                <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Zona</th>
-              </tr>
-            </thead>
-            <tbody>
-              {campuses.map(([c, z]) => (
-                <tr key={c} className="hover:bg-[#f7faff]">
-                  <td className="border-b border-[#edf1f5] px-3 py-2 font-semibold">{c}</td>
-                  <td className="border-b border-[#edf1f5] px-3 py-2">{z}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mb-3.5 flex flex-wrap gap-1.5">
+          {(
+            [
+              ['campuses', `Planteles (${campuses.length})`],
+              ['brands', `Marcas (${catalogs?.brands.length || 0})`],
+              ['periods', `Periodos (${catalogs?.periods.length || 0})`],
+              ['turns', `Turnos y alias (${catalogs?.turns.length || 0})`],
+              ['programs', `Programas (${catalogs?.programs.length || 0})`],
+              ['levels', `Niveles (${catalogs?.levels.length || 0})`],
+              ['goals', `Metas (${goals.length})`],
+            ] as const
+          ).map(([k, lbl]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setCatTab(k)}
+              className={`rounded-[7px] border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                catTab === k
+                  ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                  : 'border-[#d6e0ea] bg-white text-[#52657b] hover:bg-[#f5f9ff]'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
         </div>
+
+        {catTab === 'campuses' && (
+          <div className="utc-scroll overflow-x-auto">
+            <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+              <thead>
+                <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Campus</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Zona</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Marca</th>
+                </tr>
+              </thead>
+              <tbody>
+                {campuses.map(([c, z]) => (
+                  <tr key={c} className="hover:bg-[#f7faff]">
+                    <td className="border-b border-[#edf1f5] px-3 py-2 font-semibold">{c}</td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2">{z}</td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 text-[#5f7286]">
+                      UTC Presencial
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {catTab === 'goals' && (
+          <div className="utc-scroll overflow-x-auto">
+            <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+              <thead>
+                <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Campus</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Periodo</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-right">Meta NI</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-right">Meta Admitidos</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2 text-right">Meta Asistencia</th>
+                </tr>
+              </thead>
+              <tbody>
+                {goals.map((g) => (
+                  <tr key={`${g.campus}-${g.period}`} className="hover:bg-[#f7faff]">
+                    <td className="border-b border-[#edf1f5] px-3 py-2 font-semibold">
+                      {g.campus}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 font-mono">{g.period}</td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 text-right tabular-nums">
+                      {fmt(g.targetNi)}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 text-right tabular-nums">
+                      {g.targetAdmittedPct}%
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 text-right tabular-nums">
+                      {g.targetAttendancePct}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {catTab !== 'campuses' && catTab !== 'goals' && (
+          <>
+            {onAddCatalogItem && (
+              <form
+                onSubmit={handleSaveCatalogItem}
+                className="mb-3 flex flex-wrap items-end gap-2 rounded-[9px] border border-[#e4ebf3] bg-[#f8fbff] p-3"
+              >
+                <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[11.5px] font-semibold text-[#13283d]">
+                  <span>Nuevo valor canónico</span>
+                  <input
+                    type="text"
+                    value={newLabel}
+                    onChange={(e) => setNewLabel(e.target.value)}
+                    placeholder="Ej. 202760 o Sabatino"
+                    className="rounded-[7px] border border-[#cbd7e3] bg-white px-2.5 py-1.5 text-[12.5px] font-normal"
+                  />
+                </label>
+                <label className="flex min-w-[220px] flex-1 flex-col gap-1 text-[11.5px] font-semibold text-[#13283d]">
+                  <span>Alias admitidos (separados por coma)</span>
+                  <input
+                    type="text"
+                    value={newAliases}
+                    onChange={(e) => setNewAliases(e.target.value)}
+                    placeholder="Ej. SABA~ SABATINO, SAB"
+                    className="rounded-[7px] border border-[#cbd7e3] bg-white px-2.5 py-1.5 text-[12.5px] font-normal"
+                  />
+                </label>
+                <Button type="submit" size="sm" variant="primary">
+                  <Plus className="h-3.5 w-3.5" /> Agregar
+                </Button>
+              </form>
+            )}
+            <div className="utc-scroll overflow-x-auto">
+              <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+                <thead>
+                  <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+                    <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Valor canónico</th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Alias reconocidos</th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2 text-left">Estatus</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeCatalogList.map((item) => (
+                    <tr key={item.id} className="hover:bg-[#f7faff]">
+                      <td className="border-b border-[#edf1f5] px-3 py-2 font-semibold">
+                        {item.label}
+                      </td>
+                      <td className="border-b border-[#edf1f5] px-3 py-2 font-mono text-[11.5px] text-[#52657b]">
+                        {item.aliases.length > 0 ? item.aliases.join(', ') : '—'}
+                      </td>
+                      <td className="border-b border-[#edf1f5] px-3 py-2">
+                        <StatusBadge value={item.active ? 'Activo' : 'Deshabilitado'} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </Panel>
 
       <NoticeBox>

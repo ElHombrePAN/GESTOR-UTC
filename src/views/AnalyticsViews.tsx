@@ -14,6 +14,8 @@ import {
   compareAttendance,
   computeCounts,
   fmt,
+  getPvStatus,
+  getTeamMembersForLeader,
   isPendingTicket,
   officialSourceLabel,
   pct,
@@ -29,8 +31,11 @@ import type {
   CalendarRule,
   Filters,
   OfficialSource,
+  PostventaStatus,
   RoleId,
   StudentRecord,
+  TeamAdvisor,
+  TeamGroup,
   Ticket,
   ZoneName,
 } from '../lib/types.ts';
@@ -170,6 +175,9 @@ export function SalesView({
 
 export function ProductivityView({
   role,
+  teamActor = '',
+  teamUsers = {},
+  teams = [],
   rows,
   ev,
   source,
@@ -180,6 +188,9 @@ export function ProductivityView({
   onDrillAdvisor,
 }: {
   role: RoleId;
+  teamActor?: string;
+  teamUsers?: Record<string, TeamAdvisor>;
+  teams?: TeamGroup[];
   rows: StudentRecord[];
   ev: string;
   source: AttendanceSource;
@@ -191,11 +202,17 @@ export function ProductivityView({
 }) {
   const [prodTab, setProdTab] = useState<'va' | 'adm' | 'base'>('va');
 
-  const advisors = Array.from(new Set(rows.map((r) => r.advisor)));
+  const teamMembers =
+    role === 'team_leader'
+      ? new Set(getTeamMembersForLeader(teamActor, teams, teamUsers).members)
+      : null;
+  const scopedRows = teamMembers ? rows.filter((r) => teamMembers.has(r.advisor)) : rows;
+
+  const advisors = Array.from(new Set(scopedRows.map((r) => r.advisor)));
   const groups = advisors.map((label) => ({
     label,
     ...computeCounts(
-      rows.filter((r) => r.advisor === label),
+      scopedRows.filter((r) => r.advisor === label),
       ev,
       source,
     ),
@@ -212,7 +229,11 @@ export function ProductivityView({
     <div>
       <PageHeader
         title="Productividad Onboarding"
-        subtitle="Tres rankings independientes para supervisión y balanceo de cartera."
+        subtitle={
+          role === 'team_leader'
+            ? `Supervisión de equipo · ${teamActor} · acotado a asesores de tu equipo`
+            : 'Tres rankings independientes para supervisión y balanceo de cartera.'
+        }
       />
 
       <FilterDrawer
@@ -314,6 +335,9 @@ export function ProductivityView({
 
 export function RisksView({
   role,
+  teamActor = '',
+  teamUsers = {},
+  teams = [],
   rowsWithAbsent,
   ev,
   events,
@@ -322,6 +346,7 @@ export function RisksView({
   campuses,
   calendarRules,
   tickets,
+  pvDemoContact = {},
   riskKey,
   onEventChange,
   onSourceChange,
@@ -329,11 +354,15 @@ export function RisksView({
   onClearFilters,
   onSelectRisk,
   onOpenStudent,
+  onOpenPvCase,
   onOpenLateTickets,
   onGoAttendance,
   onExportRisk,
 }: {
   role: RoleId;
+  teamActor?: string;
+  teamUsers?: Record<string, TeamAdvisor>;
+  teams?: TeamGroup[];
   rowsWithAbsent: StudentRecord[];
   ev: string;
   events: string[];
@@ -342,33 +371,49 @@ export function RisksView({
   campuses: Array<[string, ZoneName]>;
   calendarRules: CalendarRule[];
   tickets: Ticket[];
+  pvDemoContact?: Record<string, PostventaStatus>;
   riskKey: string;
   onEventChange: (e: string) => void;
   onSourceChange: (s: AttendanceSource) => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
   onSelectRisk: (k: string) => void;
-  onOpenStudent: (id: string) => void;
+  onOpenStudent: (opp: string) => void;
+  onOpenPvCase?: (opp: string) => void;
   onOpenLateTickets: () => void;
   onGoAttendance: () => void;
   onExportRisk: (list: StudentRecord[]) => void;
 }) {
-  const ctx = { ev, rules: calendarRules, tickets };
+  const teamMembers =
+    role === 'team_leader'
+      ? new Set(getTeamMembersForLeader(teamActor, teams, teamUsers).members)
+      : null;
+  const scopedRisks = teamMembers
+    ? rowsWithAbsent.filter((r) => teamMembers.has(r.advisor))
+    : rowsWithAbsent;
+
+  const ctx = { ev, rules: calendarRules, tickets, pvDemoContact };
   const lateTickets = tickets.filter((t) => isPendingTicket(t) && ticketAgeHours(t) >= 48);
   const selectedDef = RISK_DEFINITIONS.find((d) => d.key === riskKey);
   const selectedRows = selectedDef
-    ? rowsWithAbsent.filter((r) => selectedDef.test(r, ctx))
+    ? scopedRisks.filter((r) => selectedDef.test(r, ctx))
     : [];
 
   return (
     <div>
       <PageHeader
         title="Radar de riesgos UTC"
-        subtitle="Identifica alertas operativas y abre exactamente los registros afectados."
+        subtitle={
+          role === 'team_leader'
+            ? `Alertas operativas acotadas a tu equipo (${teamActor}) · incluye señal "Asistió y requiere seguimiento"`
+            : 'Identifica alertas operativas y abre exactamente las oportunidades afectadas.'
+        }
         actions={
-          <Button onClick={onGoAttendance}>
-            <CheckSquare className="h-4 w-4" /> Control de asistencia
-          </Button>
+          role !== 'team_leader' ? (
+            <Button onClick={onGoAttendance}>
+              <CheckSquare className="h-4 w-4" /> Control de asistencia
+            </Button>
+          ) : undefined
         }
       />
 
@@ -411,7 +456,7 @@ export function RisksView({
         <BarChart
           rows={RISK_DEFINITIONS.map((def) => ({
             label: def.label,
-            values: [rowsWithAbsent.filter((r) => def.test(r, ctx)).length],
+            values: [scopedRisks.filter((r) => def.test(r, ctx)).length],
             colors: [def.severity === 'red' ? '#df6672' : '#e2a33d'],
             onClick: () => onSelectRisk(def.key),
           }))}
@@ -420,7 +465,7 @@ export function RisksView({
 
       <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
         {RISK_DEFINITIONS.map((def) => {
-          const count = rowsWithAbsent.filter((r) => def.test(r, ctx)).length;
+          const count = scopedRisks.filter((r) => def.test(r, ctx)).length;
           const active = riskKey === def.key;
           return (
             <button
@@ -491,28 +536,34 @@ export function RisksView({
             <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
               <thead>
                 <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
-                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Matrícula</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Matrícula / Opp</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Alumno</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Campus</th>
-                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Estatus</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Estatus / PV</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Calendario</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Director</th>
                   <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Biométrico</th>
-                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Comparación</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Acción</th>
                 </tr>
               </thead>
               <tbody>
                 {selectedRows.slice(0, 60).map((r) => (
                   <tr key={r.opp} className="hover:bg-[#f7faff]">
                     <td className="border-b border-[#edf1f5] px-3 py-2">
-                      <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                      <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                         {r.id}
                       </Button>
+                      <div className="mt-0.5 font-mono text-[10px] text-[#7a8fa6]">{r.opp}</div>
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">{r.name}</td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">{r.campus}</td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">
-                      <StatusBadge value={r.status} />
+                      <div className="flex flex-col gap-0.5">
+                        <StatusBadge value={r.status} />
+                        <span className="text-[11px] text-[#5f7286]">
+                          PV: {getPvStatus(r, pvDemoContact)}
+                        </span>
+                      </div>
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">
                       <StatusBadge value={scheduleStatus(calendarRules, r, ev)} />
@@ -524,7 +575,13 @@ export function RisksView({
                       <StatusBadge value={r.att[ev]?.bio || 'Pendiente'} />
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2">
-                      <StatusBadge value={compareAttendance(r, ev)} />
+                      {selectedDef.key === 'campus_presence' && onOpenPvCase ? (
+                        <Button size="sm" variant="primary" onClick={() => onOpenPvCase(r.opp)}>
+                          Seguimiento PV
+                        </Button>
+                      ) : (
+                        <StatusBadge value={compareAttendance(r, ev)} />
+                      )}
                     </td>
                   </tr>
                 ))}

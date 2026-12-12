@@ -10,11 +10,15 @@ import {
   FileCheck2,
   FilePlus2,
   Headphones,
+  Play,
   Repeat,
   RotateCcw,
   Search,
+  Send,
   Ticket as TicketIcon,
+  TrendingUp,
   Upload,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -35,8 +39,11 @@ import {
 } from '../components/ui.tsx';
 import {
   compareAttendance,
+  computeCohortRecoveryFunnel,
   computeCounts,
+  computeDailyEvolutionAndProjection,
   computeDocumentSummary,
+  findCampusPresenceMatches,
   fmt,
   getAttendanceVal,
   getPvStatus,
@@ -50,11 +57,13 @@ import {
   summarizeCampusEventWindow,
   ticketResponsibility,
 } from '../lib/domain.ts';
-import { DIRECTOR_CAMPUS } from '../lib/seed.ts';
+import { DIRECTOR_CAMPUS, formatDateMX } from '../lib/seed.ts';
 import type {
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  CampusGoal,
+  CutRecord,
   DocumentStatus,
   Filters,
   OfficialSource,
@@ -326,6 +335,259 @@ const ACTIONABLE_PV_SET = new Set([
   'Seguimiento pendiente',
 ]);
 
+function activeCutLabel(cutHistory: CutRecord[] = []): string {
+  const active = cutHistory.find((c) => !c.reversed);
+  return active ? active.id : 'Base inicial';
+}
+
+export function EvolutionProjectionPanel({
+  rows,
+  goals,
+  cutHistory,
+}: {
+  rows: StudentRecord[];
+  goals: CampusGoal[];
+  cutHistory: CutRecord[];
+}) {
+  const [windowDays, setWindowDays] = useState<30 | 90>(90);
+  const evo = useMemo(
+    () => computeDailyEvolutionAndProjection(rows, goals, cutHistory, windowDays, 14),
+    [rows, goals, cutHistory, windowDays],
+  );
+  const maxDaily = Math.max(1, ...evo.points.map((p) => p.paid));
+  const cutLbl = activeCutLabel(cutHistory);
+
+  return (
+    <Panel
+      title={`Evolución diaria (${windowDays} días), meta y proyección`}
+      subtitle={`Corte: ${cutLbl} · Método: ${evo.projectionMethod}`}
+      action={
+        <SegmentedControl
+          ariaLabel="Ventana de evolución diaria"
+          value={String(windowDays)}
+          onChange={(v) => setWindowDays(v === '30' ? 30 : 90)}
+          options={[
+            { value: '30', label: '30 días' },
+            { value: '90', label: '90 días' },
+          ]}
+        />
+      }
+    >
+      <div className="mb-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#f8fbff] p-3">
+          <span className="block text-[11px] font-semibold text-[#5f7286]">Base NI actual</span>
+          <strong className="mt-0.5 block text-[20px] font-extrabold tabular-nums text-[#13283d]">
+            {fmt(evo.currentNi)}
+          </strong>
+          <small className="text-[11px] text-[#5f7286]">
+            {evo.deltaVsPreviousCut !== null
+              ? `Delta vs. corte previo: ${evo.deltaVsPreviousCut >= 0 ? '+' : ''}${fmt(evo.deltaVsPreviousCut)}`
+              : 'Sin corte previo comparable'}
+          </small>
+        </div>
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#fafcfe] p-3">
+          <span className="block text-[11px] font-semibold text-[#5f7286]">Meta acumulada</span>
+          <strong className="mt-0.5 block text-[20px] font-extrabold tabular-nums text-[#1764ce]">
+            {fmt(evo.targetNi)}
+          </strong>
+          <small className="text-[11px] tabular-nums text-[#5f7286]">
+            Avance {pct(evo.currentNi, evo.targetNi || 1)}
+          </small>
+        </div>
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#fafcfe] p-3">
+          <span className="block text-[11px] font-semibold text-[#5f7286]">Faltantes a meta</span>
+          <strong
+            className={`mt-0.5 block text-[20px] font-extrabold tabular-nums ${
+              evo.gapToTarget > 0 ? 'text-[#b56d12]' : 'text-[#13705c]'
+            }`}
+          >
+            {fmt(evo.gapToTarget)}
+          </strong>
+          <small className="text-[11px] tabular-nums text-[#5f7286]">
+            Ritmo {evo.dailyPace14d} NI/día (últ. {evo.projectionWindowDays} d)
+          </small>
+        </div>
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#f7fcf9] p-3">
+          <span className="block text-[11px] font-semibold text-[#5f7286]">
+            Proyección (+{evo.horizonDays} días)
+          </span>
+          <strong className="mt-0.5 block text-[20px] font-extrabold tabular-nums text-[#13705c]">
+            {fmt(evo.projectedEndOfCycle)}
+          </strong>
+          <small className="text-[11px] tabular-nums text-[#5f7286]">
+            Cobertura proyectada {pct(evo.projectedEndOfCycle, evo.targetNi || 1)}
+          </small>
+        </div>
+      </div>
+
+      {/* Compact daily bar sparkline */}
+      <div className="rounded-[9px] border border-[#e8eef5] bg-[#fbfdff] px-3 pt-3 pb-2">
+        <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5f7286]">
+          <span>Altas/pagos NI diarios por fecha</span>
+          <span className="tabular-nums">Pico diario: {fmt(maxDaily)} NI</span>
+        </div>
+        <div
+          className="flex h-[74px] items-end gap-[2px] overflow-hidden"
+          role="img"
+          aria-label={`Serie diaria de ${windowDays} días con pico de ${maxDaily} registros`}
+        >
+          {evo.points.map((pt) => {
+            const hPct = Math.max(4, Math.round((pt.paid / maxDaily) * 100));
+            return (
+              <div
+                key={pt.day}
+                title={`${pt.label}: ${pt.paid} pagados · ${pt.admitted} admitidos · acum. ${pt.cumulativeNi}`}
+                className="flex-1 rounded-t-[2px] bg-[#2a73d1]/80 transition-colors hover:bg-[#1764ce]"
+                style={{ height: `${pt.paid > 0 ? hPct : 3}%` }}
+              />
+            );
+          })}
+        </div>
+        {evo.points.length > 1 && (
+          <div className="mt-1.5 flex items-center justify-between text-[10.5px] tabular-nums text-[#6d8094]">
+            <span>{evo.points[0].label}</span>
+            <span>{evo.points[Math.floor(evo.points.length / 2)].label}</span>
+            <span>{evo.points[evo.points.length - 1].label}</span>
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+export function CohortRecoveryFunnelPanel({
+  rows,
+  teamTasks,
+  pvDemoContact,
+  ev,
+  onOpenStudent,
+}: {
+  rows: StudentRecord[];
+  teamTasks: Record<string, TeamTask>;
+  pvDemoContact: Record<string, PostventaStatus>;
+  ev: string;
+  onOpenStudent?: (opp: string) => void;
+}) {
+  const funnel = useMemo(
+    () => computeCohortRecoveryFunnel(rows, teamTasks, pvDemoContact, ev),
+    [rows, teamTasks, pvDemoContact, ev],
+  );
+  const [selectedStageKey, setSelectedStageKey] = useState<string>('');
+  const selectedStage = funnel.stages.find((s) => s.key === selectedStageKey) || null;
+
+  return (
+    <Panel
+      title="Embudo de recuperación por cohorte (Postventa)"
+      subtitle={`${funnel.cohortDescription} Solo aviso enviado: ${fmt(funnel.noticeOnlyCount)} · Recuperación confirmada: ${fmt(funnel.confirmedRecoveryCount)}.`}
+    >
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+        {funnel.stages.map((st, idx) => {
+          const active = selectedStageKey === st.key;
+          return (
+            <button
+              key={st.key}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setSelectedStageKey(active ? '' : st.key)}
+              className={`flex flex-col justify-between gap-2 rounded-[10px] border p-3.5 text-left transition-colors ${
+                active
+                  ? 'border-[#1764ce] bg-[#eff5fd] ring-1 ring-inset ring-[#1764ce]/20'
+                  : 'border-[#e2e9f0] bg-white hover:border-[#9ebde5] hover:bg-[#fafdff]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-[0.04em] text-[#52657b]">
+                  Etapa {idx + 1}
+                </span>
+                <span className="rounded-[4px] bg-[#edf2f7] px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-[#355575]">
+                  {st.rateFromStart}%
+                </span>
+              </div>
+              <div>
+                <div className="text-[12.5px] font-bold text-[#13283d]">{st.label}</div>
+                <strong
+                  className={`mt-1 block text-[24px] font-extrabold leading-none tabular-nums ${
+                    st.key === 'recovered'
+                      ? 'text-[#13705c]'
+                      : st.key === 'contacted'
+                        ? 'text-[#1764ce]'
+                        : st.key === 'noticed'
+                          ? 'text-[#b56d12]'
+                          : 'text-[#13283d]'
+                  }`}
+                >
+                  {fmt(st.count)}
+                </strong>
+              </div>
+              <small className="text-[11px] leading-snug text-[#5f7286]">{st.description}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      {selectedStage && (
+        <div className="mt-3.5 rounded-[10px] border border-[#dce6f2] bg-[#f8fbff] p-3.5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[12.5px] font-bold text-[#13283d]">
+              Detalle de cohorte: {selectedStage.label} ({fmt(selectedStage.count)})
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedStageKey('')}
+              className="text-[11.5px] font-semibold text-[#1764ce] hover:underline"
+            >
+              Cerrar detalle
+            </button>
+          </div>
+          {selectedStage.records.length > 0 ? (
+            <div className="utc-scroll overflow-x-auto">
+              <table className="w-full border-collapse text-[12px] whitespace-nowrap">
+                <thead>
+                  <tr className="bg-[#edf3fa] text-[10.5px] font-bold uppercase text-[#52657b]">
+                    <th className="px-2.5 py-2 text-left">Oportunidad / Matrícula</th>
+                    <th className="px-2.5 py-2 text-left">Alumno</th>
+                    <th className="px-2.5 py-2 text-left">Campus</th>
+                    <th className="px-2.5 py-2 text-left">Estatus académico</th>
+                    <th className="px-2.5 py-2 text-left">Asesor</th>
+                    <th className="px-2.5 py-2 text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedStage.records.slice(0, 12).map((r) => (
+                    <tr key={r.opp} className="border-t border-[#e5edf5] bg-white">
+                      <td className="px-2.5 py-2 font-mono text-[11.5px] text-[#355575]">
+                        <div className="font-bold text-[#1764ce]">{r.id}</div>
+                        <div className="text-[10.5px] text-[#66788a]">{r.opp}</div>
+                      </td>
+                      <td className="px-2.5 py-2 font-semibold text-[#13283d]">{r.name}</td>
+                      <td className="px-2.5 py-2 text-[#46586a]">{r.campus}</td>
+                      <td className="px-2.5 py-2">
+                        <StatusBadge value={r.status} />
+                      </td>
+                      <td className="px-2.5 py-2 text-[#46586a]">{r.advisor}</td>
+                      <td className="px-2.5 py-2 text-right">
+                        {onOpenStudent && (
+                          <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
+                            Ver ficha
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="m-0 py-2 text-[12px] text-[#5f7286]">
+              Sin oportunidades en esta etapa bajo los filtros actuales.
+            </p>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 // 1. DIRECTOR HOME — "Qué hacer hoy" Campus Command Center
 export function DirectorHomeView({
   rows,
@@ -338,6 +600,7 @@ export function DirectorHomeView({
   pvDemoContact,
   teamTasks,
   tickets,
+  cutHistory = [],
   onEventChange,
   onFiltersChange,
   onClearFilters,
@@ -345,6 +608,8 @@ export function DirectorHomeView({
   onOpenBulk,
   onOpenDates,
   onOpenPostventa,
+  onOpenPvCase,
+  onStartGuidedCase,
   onOpenDocuments,
   onOpenRecompra,
   onOpenStudent,
@@ -363,6 +628,7 @@ export function DirectorHomeView({
   pvDemoContact: Record<string, PostventaStatus>;
   teamTasks: Record<string, TeamTask>;
   tickets: Ticket[];
+  cutHistory?: CutRecord[];
   onEventChange: (e: string) => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
@@ -375,10 +641,12 @@ export function DirectorHomeView({
   onOpenBulk: () => void;
   onOpenDates: () => void;
   onOpenPostventa: (status?: string, pendingOnly?: boolean) => void;
+  onOpenPvCase?: (opp: string) => void;
+  onStartGuidedCase?: () => void;
   onOpenDocuments: (preset?: { doc?: DocumentStatus | 'Todos'; terms?: TermsFilter }) => void;
   onOpenRecompra: () => void;
-  onOpenStudent: (studentId: string) => void;
-  onMarkStudent: (studentId: string, val: 'Sí' | 'No') => void;
+  onOpenStudent: (oppOrId: string) => void;
+  onMarkStudent: (oppOrId: string, val: 'Sí' | 'No') => void;
   onNewTicket: () => void;
   onNavigate: (p: PageId) => void;
   onExportCsv: () => void;
@@ -405,6 +673,11 @@ export function DirectorHomeView({
   const missDir = rows.filter((r) => compareAttendance(r, ev) === 'Falta director').length;
 
   const docSummary = useMemo(() => computeDocumentSummary(rows), [rows]);
+  const campusPresenceAlerts = useMemo(
+    () => findCampusPresenceMatches(rows, ev, pvDemoContact, teamTasks),
+    [rows, ev, pvDemoContact, teamTasks],
+  );
+  const cutLbl = activeCutLabel(cutHistory);
 
   const openTickets = useMemo(() => tickets.filter(isPendingTicket), [tickets]);
   const plantelTurnTickets = useMemo(
@@ -414,15 +687,23 @@ export function DirectorHomeView({
 
   const windowInfo = summarizeCampusEventWindow(calendarRules, DIRECTOR_CAMPUS, ev);
 
-  // Instant universal search across NI & RI students
+  const matriculaCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of [...rows, ...recompraRows]) {
+      map.set(r.id, (map.get(r.id) || 0) + 1);
+    }
+    return map;
+  }, [rows, recompraRows]);
+
+  // Instant universal search across NI & RI students (including opp)
   const liveMatches = useMemo(() => {
     const q = quickQuery.trim().toLowerCase();
     if (!q) return [];
     const niHits = rows.filter((r) =>
-      `${r.id} ${r.name} ${r.program} ${r.turn}`.toLowerCase().includes(q),
+      `${r.id} ${r.opp} ${r.name} ${r.program} ${r.turn}`.toLowerCase().includes(q),
     );
     const riHits = recompraRows.filter((r) =>
-      `${r.id} ${r.name} ${r.program} ${r.turn}`.toLowerCase().includes(q),
+      `${r.id} ${r.opp} ${r.name} ${r.program} ${r.turn}`.toLowerCase().includes(q),
     );
     return [...niHits, ...riHits].slice(0, 6);
   }, [quickQuery, rows, recompraRows]);
@@ -434,12 +715,20 @@ export function DirectorHomeView({
       onRouteAttendance('Todos', 'director');
       return;
     }
-    const exact = [...rows, ...recompraRows].find(
+    const exactOpp = [...rows, ...recompraRows].find(
+      (r) => r.opp.toLowerCase() === q.toLowerCase(),
+    );
+    if (exactOpp) {
+      setSearchOpen(false);
+      onOpenStudent(exactOpp.opp);
+      return;
+    }
+    const exactMat = [...rows, ...recompraRows].filter(
       (r) => r.id.toLowerCase() === q.toLowerCase(),
     );
-    if (exact) {
+    if (exactMat.length === 1) {
       setSearchOpen(false);
-      onOpenStudent(exact.id);
+      onOpenStudent(exactMat[0].opp);
       return;
     }
     setSearchOpen(false);
@@ -534,17 +823,22 @@ export function DirectorHomeView({
                                 type="button"
                                 onClick={() => {
                                   setSearchOpen(false);
-                                  onOpenStudent(r.id);
+                                  onOpenStudent(r.opp);
                                 }}
                                 className="min-w-0 flex-1 text-left"
                               >
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-mono text-[12px] font-bold text-[#1764ce]">
                                     {r.id}
                                   </span>
                                   <span className="truncate font-semibold text-[#13283d]">
                                     {r.name}
                                   </span>
+                                  {(matriculaCounts.get(r.id) || 0) > 1 && (
+                                    <span className="rounded-[4px] bg-[#fff4dd] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#92600d]">
+                                      {r.period} · …{r.opp.slice(-6)}
+                                    </span>
+                                  )}
                                   {r.recompra && (
                                     <span className="inline-flex items-center gap-0.5 rounded-[4px] bg-[#e7eef6] px-1.5 py-0.5 text-[10px] font-bold text-[#355575]">
                                       RI · Informativo
@@ -562,7 +856,7 @@ export function DirectorHomeView({
                                   <Button
                                     size="sm"
                                     variant="yes"
-                                    onClick={() => onMarkStudent(r.id, 'Sí')}
+                                    onClick={() => onMarkStudent(r.opp, 'Sí')}
                                   >
                                     <Check className="h-3.5 w-3.5" /> Sí
                                   </Button>
@@ -571,7 +865,7 @@ export function DirectorHomeView({
                                   size="sm"
                                   onClick={() => {
                                     setSearchOpen(false);
-                                    onOpenStudent(r.id);
+                                    onOpenStudent(r.opp);
                                   }}
                                 >
                                   Ver ficha
@@ -650,7 +944,7 @@ export function DirectorHomeView({
         onClearAll={onClearFilters}
       />
 
-      {/* 3. Pulso del campus — 4 Equal-Weight KPI Cards */}
+      {/* 3. Pulso del campus — 4 Equal-Weight KPI Cards with explicit numerator/denominator & provenance */}
       <section aria-label="Pulso del campus" className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <button
           type="button"
@@ -661,9 +955,14 @@ export function DirectorHomeView({
             <span className="text-[12px] font-semibold text-[#52657b]">Admisión (V + A)</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#8ea2b8]" />
           </div>
-          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
-            {pct(admitted + validated, rows.length)}
-          </strong>
+          <div className="flex items-baseline justify-between gap-2">
+            <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+              {pct(admitted + validated, rows.length)}
+            </strong>
+            <span className="text-[12px] font-bold tabular-nums text-[#245ea5]">
+              {fmt(admitted + validated)} de {fmt(rows.length)}
+            </span>
+          </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e3ecf7]">
             <div
               className="h-full rounded-full bg-[#245ea5] transition-all"
@@ -671,8 +970,11 @@ export function DirectorHomeView({
             />
           </div>
           <small className="text-[11.5px] tabular-nums text-[#5f7286]">
-            {fmt(validated)} validados · {fmt(admitted)} admitidos
+            Admitidos: <b className="text-[#13705c]">{fmt(admitted)} de {fmt(rows.length)}</b> ({pct(admitted, rows.length)}) · {fmt(validated)} validados
           </small>
+          <span className="text-[10px] text-[#7a8fa6]">
+            Corte: {cutLbl} · Base NI · Postventa / Salesforce
+          </span>
         </button>
 
         <button
@@ -686,9 +988,14 @@ export function DirectorHomeView({
             </span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#8ea2b8]" />
           </div>
-          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
-            {pct(dirYes, rows.length)}
-          </strong>
+          <div className="flex items-baseline justify-between gap-2">
+            <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+              {pct(dirYes, rows.length)}
+            </strong>
+            <span className="text-[12px] font-bold tabular-nums text-[#0f9f89]">
+              {fmt(dirYes)} de {fmt(rows.length)}
+            </span>
+          </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#dcedea]">
             <div
               className="h-full rounded-full bg-[#0f9f89] transition-all"
@@ -696,8 +1003,11 @@ export function DirectorHomeView({
             />
           </div>
           <small className="text-[11.5px] tabular-nums text-[#5f7286]">
-            Director {fmt(dirYes)} · Biométrico {pct(bioYes, rows.length)}
+            Director {fmt(dirYes)} · Biométrico {fmt(bioYes)} ({pct(bioYes, rows.length)})
           </small>
+          <span className="text-[10px] text-[#7a8fa6]">
+            Corte: {cutLbl} · Evidencias separadas
+          </span>
         </button>
 
         <button
@@ -709,9 +1019,14 @@ export function DirectorHomeView({
             <span className="text-[12px] font-semibold text-[#52657b]">Expediente al 100%</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#8ea2b8]" />
           </div>
-          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
-            {pct(docSummary.readyCount, docSummary.total)}
-          </strong>
+          <div className="flex items-baseline justify-between gap-2">
+            <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+              {pct(docSummary.readyCount, docSummary.total)}
+            </strong>
+            <span className="text-[12px] font-bold tabular-nums text-[#13705c]">
+              {fmt(docSummary.readyCount)} de {fmt(docSummary.total)}
+            </span>
+          </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#dff1e9]">
             <div
               className="h-full rounded-full bg-[#13705c] transition-all"
@@ -721,6 +1036,9 @@ export function DirectorHomeView({
           <small className="text-[11.5px] tabular-nums text-[#5f7286]">
             {fmt(docSummary.completos)} docs completos · {fmt(docSummary.termsAccepted)} TyC
           </small>
+          <span className="text-[10px] text-[#7a8fa6]">
+            Corte: {cutLbl} · Documentos + TyC
+          </span>
         </button>
 
         <button
@@ -743,8 +1061,101 @@ export function DirectorHomeView({
           <small className="text-[11.5px] text-[#5f7286]">
             Fuera de asistencia, admisión y Banner
           </small>
+          <span className="text-[10px] text-[#7a8fa6]">
+            Corte: {cutLbl} · Exclusión RI activa
+          </span>
         </button>
       </section>
+
+      {/* 3b. Scenario V0.8: "El alumno sí está en campus" (Asistió y requiere seguimiento) */}
+      {campusPresenceAlerts.length > 0 && (
+        <section
+          aria-label="Asistió y requiere seguimiento"
+          className="mb-4 rounded-[12px] border border-[#e8c682] bg-[#fffaf0] p-4 shadow-[0_2px_10px_rgba(181,109,18,0.07)]"
+        >
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#fff0cf] px-2 py-0.5 text-[11px] font-bold text-[#92600d]">
+                  <UserCheck className="h-3.5 w-3.5" /> Asistió y requiere seguimiento · {fmt(campusPresenceAlerts.length)}
+                </span>
+                <span className="text-[11.5px] text-[#7c5a21]">
+                  Asistencia positiva en campus con estatus Postventa Ilocalizable o En riesgo de baja
+                </span>
+              </div>
+              <p className="mt-1 mb-0 text-[12px] text-[#5f4d2e]">
+                Confirma la asistencia y avisa a Postventa; el estatus oficial de Postventa se conserva hasta que el asesor lo valide.
+              </p>
+            </div>
+            {onStartGuidedCase && (
+              <Button size="sm" variant="primary" onClick={onStartGuidedCase}>
+                <Play className="h-3.5 w-3.5" /> Probar este caso
+              </Button>
+            )}
+          </div>
+
+          <div className="grid gap-2">
+            {campusPresenceAlerts.slice(0, 4).map((al) => {
+              const r = al.record;
+              const task = teamTasks[r.opp];
+              const eligible = isEligibleForCapture(calendarRules, r, ev, 'director');
+              return (
+                <div
+                  key={r.opp}
+                  className="flex flex-col justify-between gap-2.5 rounded-[9px] border border-[#ecd9b2] bg-white px-3.5 py-2.5 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudent(r.opp)}
+                        className="font-mono text-[12px] font-bold text-[#1764ce] hover:underline"
+                      >
+                        {r.id}
+                      </button>
+                      <strong className="text-[13px] font-bold text-[#13283d]">{r.name}</strong>
+                      <span className="rounded-[4px] bg-[#fff4dd] px-1.5 py-0.5 text-[11px] font-semibold text-[#92600d]">
+                        Postventa: {al.pvStatus}
+                      </span>
+                      {task && (
+                        <span className="font-mono text-[11px] font-semibold text-[#1764ce]">
+                          {task.folio} · {task.state}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-[#52657b]">
+                      <span>
+                        Director: <b>{al.directorAtt}</b>
+                        {al.directorAt ? ` (${formatDateMX(al.directorAt)})` : ''}
+                      </span>
+                      <span>
+                        Biométrico: <b>{al.bioAtt}</b>
+                        {al.bioAt ? ` (${formatDateMX(al.bioAt)})` : ''}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[#6d8094]">Opp: {r.opp}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                    {eligible && al.directorAtt !== 'Sí' && (
+                      <Button size="sm" variant="yes" onClick={() => onMarkStudent(r.opp, 'Sí')}>
+                        <Check className="h-3.5 w-3.5" /> Confirmar asistencia Sí
+                      </Button>
+                    )}
+                    {onOpenPvCase && (
+                      <Button size="sm" variant="primary" onClick={() => onOpenPvCase(r.opp)}>
+                        <Send className="h-3.5 w-3.5" /> {task ? 'Ver aviso' : 'Avisar a Postventa'}
+                      </Button>
+                    )}
+                    <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
+                      Ver ficha
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 4. Actionable Daily Triage Strip: Tu lista de pendientes hoy */}
       <Panel
@@ -787,13 +1198,7 @@ export function DirectorHomeView({
 
           <button
             type="button"
-            onClick={() =>
-              onOpenDocuments(
-                docSummary.faltantes > 0
-                  ? { doc: 'Faltantes', terms: 'Todos' }
-                  : { doc: 'Todos', terms: 'Atencion' },
-              )
-            }
+            onClick={() => onOpenDocuments({ doc: 'Todos', terms: 'Atencion' })}
             className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
           >
             <div className="flex items-center justify-between gap-2">
@@ -926,7 +1331,7 @@ export function DirectorHomeView({
   );
 }
 
-// 2. OPERATIONS HOME — Multi-campus comparative overview with corrected labels and reset chip
+// 2. OPERATIONS HOME — Multi-campus comparative overview with provenance, evolution & projection
 export function OperationsHomeView({
   rows,
   recompraCount,
@@ -935,6 +1340,8 @@ export function OperationsHomeView({
   officialSource,
   filters,
   campuses,
+  goals = [],
+  cutHistory = [],
   onEventChange,
   onFiltersChange,
   onClearFilters,
@@ -949,6 +1356,8 @@ export function OperationsHomeView({
   officialSource: OfficialSource;
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
+  goals?: CampusGoal[];
+  cutHistory?: CutRecord[];
   onEventChange: (e: string) => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
@@ -956,6 +1365,7 @@ export function OperationsHomeView({
   onOpenRecompra: () => void;
   onExportCsv: () => void;
 }) {
+  const cutLbl = activeCutLabel(cutHistory);
   const campusGroups = new Map<string, StudentRecord[]>();
   for (const r of rows) {
     const arr = campusGroups.get(r.campus) || [];
@@ -1113,6 +1523,9 @@ export function OperationsHomeView({
             <small className="mt-0.5 block text-[11.5px] text-[#5f7286]">
               {item.detail}
             </small>
+            <span className="mt-1 block text-[10px] text-[#7a8fa6]">
+              Corte: {cutLbl} · Base NI ({fmt(totals.base)})
+            </span>
           </article>
         ))}
       </div>
@@ -1122,6 +1535,8 @@ export function OperationsHomeView({
         scopeLabel={singleCampus || undefined}
         onOpen={onOpenRecompra}
       />
+
+      <EvolutionProjectionPanel rows={rows} goals={goals} cutHistory={cutHistory} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
         <Panel
@@ -1270,6 +1685,10 @@ export function ExecutiveHomeView({
   officialSource,
   filters,
   campuses,
+  goals = [],
+  cutHistory = [],
+  teamTasks = {},
+  pvDemoContact = {},
   sortDir,
   onEventChange,
   onFiltersChange,
@@ -1277,6 +1696,7 @@ export function ExecutiveHomeView({
   onToggleSort,
   onRouteAttendance,
   onDrillStudents,
+  onOpenStudent,
   onOpenRecompra,
   onNavigate,
   onExportCsv,
@@ -1289,6 +1709,10 @@ export function ExecutiveHomeView({
   officialSource: OfficialSource;
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
+  goals?: CampusGoal[];
+  cutHistory?: CutRecord[];
+  teamTasks?: Record<string, TeamTask>;
+  pvDemoContact?: Record<string, PostventaStatus>;
   sortDir: 'asc' | 'desc';
   onEventChange: (e: string) => void;
   onFiltersChange: (f: Filters) => void;
@@ -1301,6 +1725,7 @@ export function ExecutiveHomeView({
     extraFilter?: Partial<Filters>,
   ) => void;
   onDrillStudents: (attFilter: AttendanceQuickFilter, extraFilter?: Partial<Filters>) => void;
+  onOpenStudent?: (opp: string) => void;
   onOpenRecompra: () => void;
   onNavigate: (p: PageId) => void;
   onExportCsv: () => void;
@@ -1308,6 +1733,7 @@ export function ExecutiveHomeView({
   const c = computeCounts(rows, ev, officialSource);
   const diffCount = rows.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
   const targetMissing = Math.max(0, Math.ceil(c.n * 0.85) - c.yes);
+  const cutLbl = activeCutLabel(cutHistory);
 
   const statusSlices = [
     { label: 'Admitido', color: CHART_COLORS[1] },
@@ -1362,34 +1788,39 @@ export function ExecutiveHomeView({
         <MetricCard
           label="Base NI"
           value={fmt(c.n)}
-          hint="Corte vigente"
+          hint="Oportunidades activas"
+          provenance={`${fmt(c.n)}/${fmt(c.n)} · ${cutLbl} · Salesforce`}
           onClick={() => onRouteAttendance('Todos', officialSource)}
         />
         <MetricCard
           label="Validados + admitidos"
           value={pct(c.val + c.adm, c.n)}
-          hint={`${fmt(c.val + c.adm)} alumnos`}
+          hint={`${fmt(c.val + c.adm)} de ${fmt(c.n)} alumnos`}
+          provenance={`${fmt(c.val + c.adm)}/${fmt(c.n)} · ${cutLbl} · Salesforce`}
           tone="blue"
           onClick={() => onDrillStudents('V+A', { status: [] })}
         />
         <MetricCard
           label="Solo admitidos"
           value={pct(c.adm, c.n)}
-          hint={`${fmt(c.adm)} alumnos`}
+          hint={`${fmt(c.adm)} de ${fmt(c.n)} alumnos`}
+          provenance={`${fmt(c.adm)}/${fmt(c.n)} · ${cutLbl} · Salesforce`}
           tone="blue"
           onClick={() => onDrillStudents('Todos', { status: ['Admitido'] })}
         />
         <MetricCard
           label="Sentados oficiales"
           value={pct(c.yes, c.n)}
-          hint={`${fmt(c.yes)} alumnos`}
+          hint={`${fmt(c.yes)} de ${fmt(c.n)} alumnos`}
+          provenance={`${fmt(c.yes)}/${fmt(c.n)} · ${officialSourceLabel(officialSource)}`}
           tone="green"
           onClick={() => onRouteAttendance('Sí', officialSource)}
         />
         <MetricCard
           label="Faltantes a meta"
           value={fmt(targetMissing)}
-          hint="Meta ilustrativa: 85%"
+          hint="Meta asistencia: 85%"
+          provenance={`Meta ${fmt(Math.ceil(c.n * 0.85))} · ${officialSourceLabel(officialSource)}`}
           tone="amber"
           onClick={() => onRouteAttendance('Sin confirmar', officialSource)}
         />
@@ -1397,12 +1828,25 @@ export function ExecutiveHomeView({
           label="Discrepancias"
           value={fmt(diffCount)}
           hint="Director vs. biométrico"
+          provenance={`${fmt(diffCount)}/${fmt(c.n)} · Conciliación`}
           tone="red"
           onClick={() => onRouteAttendance('Discrepancias', officialSource)}
         />
       </div>
 
       <RecompraNoticeStrip count={recompraCount} onOpen={onOpenRecompra} />
+
+      <EvolutionProjectionPanel rows={rows} goals={goals} cutHistory={cutHistory} />
+
+      {(role === 'supervisor' || role === 'admin') && (
+        <CohortRecoveryFunnelPanel
+          rows={rows}
+          teamTasks={teamTasks}
+          pvDemoContact={pvDemoContact}
+          ev={ev}
+          onOpenStudent={onOpenStudent}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
         <Panel

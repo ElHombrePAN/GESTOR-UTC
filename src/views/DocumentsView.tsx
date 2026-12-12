@@ -547,7 +547,26 @@ export function DocumentsView({
       {/* 3. Actionable Student Table */}
       <Panel
         title="Detalle de expediente por alumno"
-        subtitle={`${fmt(filteredRows.length)} ${filteredRows.length === 1 ? 'alumno' : 'alumnos'} en la vista actual`}
+        subtitle={
+          hasLocalFilter || filteredRows.length !== rows.length
+            ? `Mostrando ${fmt(filteredRows.length)} de ${fmt(rows.length)} alumnos NI`
+            : `${fmt(filteredRows.length)} ${filteredRows.length === 1 ? 'alumno' : 'alumnos'} en la vista actual`
+        }
+        action={
+          termsFilter === 'Atencion' && docFilter === 'Todos' && summary.faltantes > 0 ? (
+            <Button
+              size="sm"
+              variant="no"
+              onClick={() => {
+                setDocFilter('Faltantes');
+                setTermsFilter('Todos');
+                setPageIdx(0);
+              }}
+            >
+              Ver solo faltantes ({fmt(summary.faltantes)})
+            </Button>
+          ) : undefined
+        }
       >
         {/* Compact single-row SaaS filter toolbar */}
         <div className="mb-3.5 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
@@ -687,7 +706,7 @@ export function DocumentsView({
                     <td className="border-b border-[#edf1f5] px-3 py-2.5">
                       <button
                         type="button"
-                        onClick={() => onOpenStudent(r.id)}
+                        onClick={() => onOpenStudent(r.opp)}
                         className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
                       >
                         {r.id}
@@ -720,7 +739,7 @@ export function DocumentsView({
                             {task ? task.folio : 'Avisar'}
                           </Button>
                         )}
-                        <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                        <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                           Ver ficha
                         </Button>
                       </div>
@@ -764,7 +783,7 @@ export function DocumentsView({
                   <div>
                     <button
                       type="button"
-                      onClick={() => onOpenStudent(r.id)}
+                      onClick={() => onOpenStudent(r.opp)}
                       className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
                     >
                       {r.id}
@@ -788,7 +807,7 @@ export function DocumentsView({
                         {task ? task.folio : 'Avisar'}
                       </Button>
                     )}
-                    <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                    <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                       Ver ficha
                     </Button>
                   </div>

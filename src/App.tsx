@@ -7,11 +7,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppModals, type ActiveModal } from './components/AppModals.tsx';
 import { Layout } from './components/Layout.tsx';
 import {
+  GuidedDemoBar,
+  ReturnContextBanner,
+  type GuidedStepDef,
+} from './components/ui.tsx';
+import {
   downloadCsvFile,
   fetchRoomEvents,
   isLocalRoomStorageKey,
+  postChunkedCut,
   postRoomEvent,
   resolveRoomId,
+  type ChunkedCutProgress,
 } from './lib/api.ts';
 import {
   actorName,
@@ -20,18 +27,23 @@ import {
   applyRoomEvent,
   buildCutCommitPayload,
   buildReverseCutPayload,
+  canReassignTask,
+  canSeeAdvisorIdentity,
   compareAttendance,
   computeNavBadges,
   csvEncode,
   defaultPageForRole,
   EMPTY_FILTERS,
   EMPTY_TICKET_FILTERS,
+  findPracticeCaseRecord,
+  findStudentByKey,
   formatRecompraLabel,
   formatTermsAcceptedLabel,
   getFilteredRecompraRecords,
   getFilteredRecords,
   getRoster,
   getScopedRecords,
+  getTeamLeaders,
   getTicketScope,
   IMPORT_LABELS,
   isEligibleForCapture,
@@ -41,18 +53,25 @@ import {
   type CutDryRunResult,
 } from './lib/domain.ts';
 import type { RoomEventKind } from './lib/roomStore.ts';
-import { createSeedState, formatDateMX } from './lib/seed.ts';
+import {
+  createScale90DayState,
+  createSeedState,
+  formatDateMX,
+} from './lib/seed.ts';
 import type {
   AttendanceBatch,
   AttendanceLog,
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  CatalogStore,
+  DatasetMode,
   DocumentStatus,
   EditionMode,
   Filters,
   OfficialSource,
   PageId,
+  PostventaStatus,
   RoleId,
   StudentRecord,
   TeamTaskEvent,
@@ -85,8 +104,15 @@ import {
 import { PostventaCampusView, TeamBoardView } from './views/PostventaViews.tsx';
 import { TicketsView } from './views/TicketsView.tsx';
 
+interface NavigationOrigin {
+  fromPage: PageId;
+  label: string;
+  detail: string;
+}
+
 export default function App() {
   const [roomId] = useState<string>(() => resolveRoomId());
+  const [datasetMode, setDatasetMode] = useState<DatasetMode>('pilot');
   const [data, setData] = useState(() => createSeedState());
   const revRef = useRef(0);
   const busyRef = useRef(false);
@@ -102,6 +128,20 @@ export default function App() {
   const [role, setRole] = useState<RoleId>('director');
   const [teamAdvisor, setTeamAdvisor] = useState('');
   const [page, setPage] = useState<PageId>('home');
+  const [navOrigin, setNavOrigin] = useState<NavigationOrigin | null>(null);
+
+  // Guided demo walkthrough ("Probar este caso" — V0.8 item 5)
+  const [guidedStep, setGuidedStep] = useState<number | null>(null);
+
+  // Chunked cut progress & retry state (V0.8 item 4)
+  const [cutProgress, setCutProgress] = useState<ChunkedCutProgress | null>(null);
+  const failedCutRetryRef = useRef<{
+    rows: Array<Record<string, unknown>>;
+    cut: ReturnType<typeof buildCutCommitPayload>['cut'];
+    scope: 'full' | 'partial';
+    uploadId: string;
+    failedChunkIndex: number;
+  } | null>(null);
 
   // Shell UI state
   const [sidebarFolded, setSidebarFolded] = useState(
@@ -152,18 +192,20 @@ export default function App() {
 
   // Room sync (uses /api/team when available, falls back seamlessly to localStorage on GitHub Pages)
   const syncRoom = useCallback(async () => {
+    if (datasetMode === 'scale90d') return;
     if (busyRef.current) return;
     busyRef.current = true;
     try {
-      const { events: incoming, mode } = await fetchRoomEvents(roomId, revRef.current);
-      if (incoming.length > 0) {
+      const since = revRef.current;
+      const { events: incoming, mode } = await fetchRoomEvents(roomId, since);
+      const fresh = incoming.filter((item) => item.rev > revRef.current);
+      if (fresh.length > 0) {
+        const latestRev = fresh[fresh.length - 1].rev;
+        revRef.current = latestRev;
         setData((prev) => {
           let next = prev;
-          for (const item of incoming) {
-            if (item.rev > revRef.current) {
-              next = applyRoomEvent(next, item);
-              revRef.current = item.rev;
-            }
+          for (const item of fresh) {
+            next = applyRoomEvent(next, item);
           }
           return next;
         });
@@ -174,9 +216,10 @@ export default function App() {
     } finally {
       busyRef.current = false;
     }
-  }, [roomId]);
+  }, [roomId, datasetMode]);
 
   useEffect(() => {
+    if (datasetMode === 'scale90d') return;
     syncRoom();
     const interval = window.setInterval(() => {
       if (!document.hidden) syncRoom();
@@ -194,10 +237,17 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('storage', onStorage);
     };
-  }, [syncRoom, roomId]);
+  }, [syncRoom, roomId, datasetMode]);
 
   const commitRoom = useCallback(
     async (kind: RoomEventKind, body: Record<string, unknown>): Promise<number | null> => {
+      // In 90-day 15,000-record synthetic exploration mode, apply changes in-memory cleanly without polluting the pilot room
+      if (datasetMode === 'scale90d') {
+        const nextRev = revRef.current + 1;
+        revRef.current = nextRev;
+        setData((prev) => applyRoomEvent(prev, { kind, body, rev: nextRev }));
+        return nextRev;
+      }
       if (busyRef.current) {
         showToast('Espera la sincronización en curso e intenta de nuevo');
         return null;
@@ -208,14 +258,13 @@ export default function App() {
         if (!res.ok) {
           if (res.conflict) {
             const { events: incoming } = await fetchRoomEvents(roomId, revRef.current);
-            if (incoming.length > 0) {
+            const fresh = incoming.filter((item) => item.rev > revRef.current);
+            if (fresh.length > 0) {
+              revRef.current = fresh[fresh.length - 1].rev;
               setData((prev) => {
                 let next = prev;
-                for (const item of incoming) {
-                  if (item.rev > revRef.current) {
-                    next = applyRoomEvent(next, item);
-                    revRef.current = item.rev;
-                  }
+                for (const item of fresh) {
+                  next = applyRoomEvent(next, item);
                 }
                 return next;
               });
@@ -224,12 +273,10 @@ export default function App() {
           showToast(res.error);
           return null;
         }
-        setData((prev) => {
-          if (res.rev <= revRef.current) return prev;
-          const next = applyRoomEvent(prev, { kind, body, rev: res.rev });
+        if (res.rev > revRef.current) {
           revRef.current = res.rev;
-          return next;
-        });
+          setData((prev) => applyRoomEvent(prev, { kind, body, rev: res.rev }));
+        }
         setRoomStatus(res.mode === 'local' ? 'local' : 'connected');
         return res.rev;
       } catch {
@@ -240,12 +287,59 @@ export default function App() {
         busyRef.current = false;
       }
     },
-    [roomId, showToast],
+    [roomId, showToast, datasetMode],
   );
 
   const roster = useMemo(() => getRoster(data.teamUsers), [data.teamUsers]);
+  const teamLeaders = useMemo(() => getTeamLeaders(data.teamUsers), [data.teamUsers]);
+  const practiceRecord = useMemo(
+    () => findPracticeCaseRecord(data.records, data.pvDemoContact),
+    [data.records, data.pvDemoContact],
+  );
 
-  // Complete clean reset when switching profile (fixes stale filter leaks from V0.7)
+  // Switch between reproducible small pilot baseline (21 campuses, Ecatepec 58 NI) and 90-day 15,000-record dataset
+  const handleDatasetModeChange = useCallback(
+    async (mode: DatasetMode) => {
+      if (mode === datasetMode) return;
+      setModal(null);
+      setNavOrigin(null);
+      setFilters(EMPTY_FILTERS);
+      setPageIdx(0);
+      setPvPage(0);
+      if (mode === 'scale90d') {
+        setDatasetMode('scale90d');
+        const scaleState = createScale90DayState(15000);
+        setData(scaleState);
+        revRef.current = 10000;
+        showToast('Escenario sintético cargado: 90 días · 15,000 registros en 21 planteles');
+      } else {
+        setDatasetMode('pilot');
+        revRef.current = 0;
+        const fresh = createSeedState();
+        setData(fresh);
+        try {
+          const { events: incoming, mode: syncMode } = await fetchRoomEvents(roomId, 0);
+          if (incoming.length > 0) {
+            revRef.current = incoming[incoming.length - 1].rev;
+            setData(() => {
+              let next = fresh;
+              for (const item of incoming) {
+                next = applyRoomEvent(next, item);
+              }
+              return next;
+            });
+          }
+          setRoomStatus(syncMode === 'local' ? 'local' : 'connected');
+        } catch {
+          // keep fresh seed
+        }
+        showToast('Base piloto restaurada (21 planteles · Ecatepec 58 NI)');
+      }
+    },
+    [datasetMode, roomId, showToast],
+  );
+
+  // Complete clean reset when switching profile
   const resetTransientViewState = useCallback((nextRole?: RoleId) => {
     setFilters(EMPTY_FILTERS);
     setAttFilter('Todos');
@@ -257,12 +351,13 @@ export default function App() {
     setPvPage(0);
     setBoardCampus('');
     setBoardOwner('');
-    setBoardScope('mine');
+    setBoardScope(nextRole === 'team_leader' ? 'all' : 'mine');
     setTicketFilters(EMPTY_TICKET_FILTERS);
     setTicketView(nextRole === 'director' ? 'queue' : 'dashboard');
     setDocPreset(null);
     setRiskKey('');
     setStudentTab('ni');
+    setNavOrigin(null);
     setModal(null);
   }, []);
 
@@ -272,6 +367,13 @@ export default function App() {
       const advisorName = val.slice('advisor:'.length);
       setRole('advisor');
       setTeamAdvisor(advisorName);
+      setSource('director');
+      setPage('board');
+    } else if (val.startsWith('team_leader:')) {
+      resetTransientViewState('team_leader');
+      const leaderName = val.slice('team_leader:'.length);
+      setRole('team_leader');
+      setTeamAdvisor(leaderName);
       setSource('director');
       setPage('board');
     } else {
@@ -317,6 +419,7 @@ export default function App() {
     if (allowed === 'documents') {
       setDocPreset({ doc: 'Todos', terms: 'Todos', nonce: Date.now() });
     }
+    setNavOrigin(null);
     setPage(allowed);
     if (allowed === 'students') setStudentTab('ni');
     setPageIdx(0);
@@ -326,12 +429,32 @@ export default function App() {
     window.scrollTo(0, 0);
   };
 
+  const originLabelForCurrentPage = (): string => {
+    if (page === 'home') {
+      return role === 'director'
+        ? 'Mi campus'
+        : role === 'operations'
+          ? 'Operaciones'
+          : 'Inicio ejecutivo';
+    }
+    if (page === 'risks') return 'Radar de riesgos';
+    if (page === 'productivity') return 'Productividad';
+    return 'Vista anterior';
+  };
+
   const handleRouteAttendance = (
     nextAttFilter: AttendanceQuickFilter = 'Todos',
     nextSrc: AttendanceSource = 'director',
     search = '',
     extraFilter?: Partial<Filters>,
   ) => {
+    if (page !== 'attendance') {
+      setNavOrigin({
+        fromPage: page,
+        label: originLabelForCurrentPage(),
+        detail: `${nextAttFilter} · ${ev}`,
+      });
+    }
     if (extraFilter) {
       setFilters((prev) => ({ ...prev, ...extraFilter }));
     }
@@ -348,6 +471,11 @@ export default function App() {
     nextAttFilter: AttendanceQuickFilter,
     extraFilter?: Partial<Filters>,
   ) => {
+    setNavOrigin({
+      fromPage: page,
+      label: originLabelForCurrentPage(),
+      detail: `${nextAttFilter}${extraFilter?.campus?.length ? ` · ${extraFilter.campus[0]}` : ''}`,
+    });
     if (extraFilter) {
       setFilters((prev) => ({ ...prev, ...extraFilter }));
     }
@@ -361,6 +489,11 @@ export default function App() {
 
   const handleOpenRecompra = () => {
     if (isPageAllowed(role, 'students', edition)) {
+      setNavOrigin({
+        fromPage: page,
+        label: originLabelForCurrentPage(),
+        detail: 'Directorio Recompra (RI)',
+      });
       setPage('students');
       setStudentTab('ri');
       setPageIdx(0);
@@ -404,13 +537,13 @@ export default function App() {
     [data, role, ev, teamAdvisor],
   );
 
-  // Operational write handlers (all synced to /api/team!)
+  // Operational write handlers (V0.8: opportunity-keyed everywhere!)
   const handleMarkStudent = async (
-    studentId: string,
+    oppOrId: string,
     val: 'Sí' | 'No',
     fromStudent = false,
   ) => {
-    const r = getScopedRecords(data.records, role).find((x) => x.id === studentId);
+    const r = findStudentByKey(getScopedRecords(data.records, role), oppOrId);
     if (!r) return;
     if (r.recompra) {
       showToast('Alumno de Recompra (RI): solo informativo, no aplica registro de asistencia');
@@ -430,13 +563,14 @@ export default function App() {
       return;
     }
     if (cur === 'Sí' && val === 'No') {
-      setModal({ type: 'justify', id: studentId, value: 'No', fromStudent });
+      setModal({ type: 'justify', id: r.opp, value: 'No', fromStudent });
       return;
     }
     const log: AttendanceLog = {
       date: formatDateMX(new Date()),
       user: actorName(role, teamAdvisor),
       id: r.id,
+      opp: r.opp,
       campus: r.campus,
       event: ev,
       source: 'director',
@@ -446,15 +580,20 @@ export default function App() {
       batch: null,
     };
     const rev = await commitRoom('attendance', { logs: [log], batch: null, reverse: null });
-    if (rev !== null) showToast(`Asistencia guardada · ${r.id}`);
+    if (rev !== null) {
+      if (practiceRecord && r.opp === practiceRecord.opp && val === 'Sí' && guidedStep === 1) {
+        setGuidedStep(2);
+      }
+      showToast(`Asistencia guardada · ${r.id} (${r.opp.slice(-6)})`);
+    }
   };
 
   const handleConfirmJustify = async (
-    studentId: string,
+    oppOrId: string,
     reason: string,
     fromStudent: boolean,
   ) => {
-    const r = getScopedRecords(data.records, role).find((x) => x.id === studentId);
+    const r = findStudentByKey(getScopedRecords(data.records, role), oppOrId);
     if (!r || !isEligibleForCapture(data.calendarRules, r, ev, role)) {
       showToast('Captura no disponible');
       return;
@@ -464,6 +603,7 @@ export default function App() {
       date: formatDateMX(new Date()),
       user: actorName(role, teamAdvisor),
       id: r.id,
+      opp: r.opp,
       campus: r.campus,
       event: ev,
       source: 'director',
@@ -474,7 +614,7 @@ export default function App() {
     };
     const rev = await commitRoom('attendance', { logs: [log], batch: null, reverse: null });
     if (rev !== null) {
-      setModal(fromStudent ? { type: 'student', id: studentId } : null);
+      setModal(fromStudent ? { type: 'student', id: r.opp } : null);
       showToast('Cambio registrado en auditoría');
     }
   };
@@ -482,10 +622,10 @@ export default function App() {
   const handleApplyBulk = async (
     src: 'director' | 'bio',
     eventName: string,
-    validIds: string[],
+    validOpps: string[],
   ) => {
     if (src === 'bio' && role !== 'admin') return;
-    if (!validIds.length) {
+    if (!validOpps.length) {
       showToast('No hay registros nuevos');
       return;
     }
@@ -496,8 +636,8 @@ export default function App() {
     const logs: AttendanceLog[] = [];
     const changes: AttendanceBatch['changes'] = [];
 
-    for (const id of validIds) {
-      const r = scoped.find((x) => x.id === id);
+    for (const key of validOpps) {
+      const r = findStudentByKey(scoped, key);
       if (!r || !isEligibleForCapture(data.calendarRules, r, eventName, role)) continue;
       const old = r.att[eventName]?.[src] || 'Pendiente';
       if (old === 'Sí') continue;
@@ -505,6 +645,7 @@ export default function App() {
         date: nowStr,
         user: userLabel,
         id: r.id,
+        opp: r.opp,
         campus: r.campus,
         event: eventName,
         source: src,
@@ -513,7 +654,7 @@ export default function App() {
         reason: 'Carga masiva',
         batch: batchId,
       });
-      changes.push({ id: r.id, old });
+      changes.push({ id: r.id, opp: r.opp, old });
     }
 
     if (!logs.length) {
@@ -544,15 +685,21 @@ export default function App() {
     const logs: AttendanceLog[] = [];
 
     for (const ch of b.changes) {
-      const r = data.records.find((x) => x.id === ch.id);
+      const r = ch.opp
+        ? data.records.find((x) => x.opp === ch.opp)
+        : data.records.find((x) => x.id === ch.id);
       const latest = data.logs.find(
-        (l) => l.id === ch.id && l.event === b.event && l.source === b.s,
+        (l) =>
+          (ch.opp && l.opp ? l.opp === ch.opp : l.id === ch.id) &&
+          l.event === b.event &&
+          l.source === b.s,
       );
       if (r && latest?.batch === b.id && r.att[b.event]?.[b.s] !== ch.old) {
         logs.push({
           date: nowStr,
           user: userLabel,
           id: r.id,
+          opp: r.opp,
           campus: r.campus,
           event: b.event,
           source: b.s,
@@ -570,11 +717,12 @@ export default function App() {
     }
   };
 
-  const handleSendCampusNotice = async (opp: string, text: string) => {
-    if (role !== 'director') return;
+  const handleSendCampusNotice = async (opp: string, text: string): Promise<boolean> => {
+    if (role !== 'director') return false;
     const r = getScopedRecords(data.records, role).find((x) => x.opp === opp && !x.absent);
-    if (!r || r.recompra) return;
+    if (!r || r.recompra) return false;
     const old = data.teamTasks[opp];
+    const isRemoteConfirmed = roomStatus === 'connected';
     const fields = {
       student: r.id,
       name: r.name,
@@ -582,6 +730,8 @@ export default function App() {
       owner: old ? old.owner : advisorFor(r.advisor, data.teamUsers),
       routingSource: old?.routingSource ?? r.advisor ?? '',
       state: (old?.state === 'En gestión' ? 'En gestión' : 'Pendiente') as TeamTaskState,
+      deliveryConfirmed: isRemoteConfirmed,
+      deliveryMode: isRemoteConfirmed ? 'remote' : 'local',
     };
     const event: TeamTaskEvent = {
       kind: 'Aviso de campus',
@@ -593,9 +743,22 @@ export default function App() {
     const rev = await commitRoom('task', { opp, fields, events: [event] });
     if (rev !== null) {
       const folio = old ? old.folio : 'PV-' + String(rev).padStart(5, '0');
+      if (
+        practiceRecord &&
+        opp === practiceRecord.opp &&
+        (guidedStep === 1 || guidedStep === 2)
+      ) {
+        setGuidedStep(3);
+      }
       setModal(null);
-      showToast(`Aviso guardado · ${folio}`);
+      showToast(
+        isRemoteConfirmed
+          ? `Aviso enviado y recibido por Postventa · ${folio}`
+          : `Aviso guardado en este navegador · ${folio}`,
+      );
+      return true;
     }
+    return false;
   };
 
   const handleSaveTask = async (
@@ -603,10 +766,19 @@ export default function App() {
     owner: string,
     nextState: TeamTaskState,
     reply: string,
+    internal = false,
+    nextPvStatus?: PostventaStatus,
   ) => {
     const task = data.teamTasks[opp];
     if (!task) return;
     if (role === 'advisor' && task.owner !== teamAdvisor) return;
+    if (
+      owner !== task.owner &&
+      !canReassignTask(role, teamAdvisor, owner, data.teams, data.teamUsers)
+    ) {
+      showToast('Solo puedes reasignar casos dentro de tu equipo');
+      return;
+    }
     const events: TeamTaskEvent[] = [];
     const nowIso = new Date().toISOString();
     const who = actorName(role, teamAdvisor);
@@ -631,52 +803,126 @@ export default function App() {
     }
     if (reply) {
       events.push({
-        kind: 'Respuesta de Postventa',
+        kind: internal ? 'Nota interna' : 'Respuesta a campus',
         text: reply,
-        internal: false,
+        internal,
         actor: who,
         at: nowIso,
       });
     }
-    if (!events.length) {
+    if (!events.length && !nextPvStatus) {
       showToast('Sin cambios para guardar');
       return;
     }
 
-    const fields: Record<string, unknown> = {
-      owner,
-      state: nextState,
-      ...(owner !== task.owner ? { routingSource: '' } : {}),
-    };
-    const rev = await commitRoom('task', { opp, fields, events });
-    if (rev !== null) {
-      setModal(null);
-      showToast('Tarea actualizada');
+    if (events.length > 0) {
+      const fields: Record<string, unknown> = {
+        owner,
+        state: nextState,
+        ...(owner !== task.owner ? { routingSource: '' } : {}),
+      };
+      const rev = await commitRoom('task', { opp, fields, events });
+      if (rev === null) return;
     }
+
+    if (nextPvStatus) {
+      await commitRoom('settings', {
+        op: 'pvStatus',
+        opp,
+        status: nextPvStatus,
+        at: nowIso,
+      });
+    }
+
+    if (practiceRecord && opp === practiceRecord.opp && reply && !internal && guidedStep === 3) {
+      setGuidedStep(4);
+    }
+    setModal(null);
+    showToast('Tarea actualizada');
   };
 
-  const handleCreateAdvisor = async (name: string, src: string) => {
+  const handleUpdatePvStatus = async (opp: string, status: PostventaStatus) => {
+    if (!canSeeAdvisorIdentity(role)) return;
+    const rev = await commitRoom('settings', {
+      op: 'pvStatus',
+      opp,
+      status,
+      at: new Date().toISOString(),
+    });
+    if (rev !== null) showToast(`Estatus Postventa actualizado a ${status}`);
+  };
+
+  const handleCreateAdvisor = async (
+    name: string,
+    src: string,
+    team?: string,
+    userRole: 'advisor' | 'team_leader' = 'advisor',
+  ) => {
     if (role !== 'admin' && role !== 'supervisor') return;
     const rev = await commitRoom('advisor', {
       name,
       source: src,
+      team: team || data.teams[0]?.name || 'Equipo Norte-Centro',
+      role: userRole,
+      active: true,
       at: new Date().toISOString(),
     });
     if (rev !== null) {
       setModal(null);
-      showToast('Asesor dado de alta · bandeja disponible');
+      showToast(
+        userRole === 'team_leader'
+          ? 'Team Leader dado de alta · disponible en selector de perfiles'
+          : 'Asesor dado de alta · bandeja disponible',
+      );
+    }
+  };
+
+  const handleToggleAdvisor = async (name: string, active: boolean) => {
+    if (role !== 'admin' && role !== 'supervisor') return;
+    const rev = await commitRoom('advisor', {
+      op: 'toggle',
+      name,
+      active,
+      at: new Date().toISOString(),
+    });
+    if (rev !== null) {
+      showToast(
+        active
+          ? `${name} reactivado en Postventa`
+          : `${name} dado de baja; sus tareas abiertas regresaron a Sin asignar`,
+      );
+    }
+  };
+
+  const handleAddCatalogItem = async (
+    category: keyof CatalogStore,
+    label: string,
+    aliases: string[],
+  ) => {
+    if (role !== 'admin') return;
+    const id = `${category.slice(0, 3)}-${Date.now().toString(36)}`;
+    const rev = await commitRoom('catalog', {
+      op: 'upsertItem',
+      category,
+      id,
+      label,
+      aliases,
+      active: true,
+    });
+    if (rev !== null) {
+      showToast(`Catálogo actualizado · ${label}`);
     }
   };
 
   const handleCreateTicket = async (
-    studentId: string,
+    oppOrId: string,
     type: string,
     priority: 'Normal' | 'Alta' | 'Crítica',
     note: string,
     evidence: string,
   ) => {
-    if (role === 'banner') return;
-    const r = getScopedRecords(data.records, role).find((x) => x.id === studentId);
+    if (role === 'banner' || role === 'operations') return;
+    const r = findStudentByKey(getScopedRecords(data.records, role), oppOrId);
     if (!r) return;
     if (r.recompra) {
       showToast('Alumno de Recompra (RI): solo informativo, no aplica para tickets Banner');
@@ -688,6 +934,7 @@ export default function App() {
     const ticket: Ticket = {
       id,
       student: r.id,
+      opp: r.opp,
       campus: r.campus,
       type,
       status: 'Pendiente',
@@ -753,17 +1000,22 @@ export default function App() {
     if (rev !== null) showToast('Responsable actualizado');
   };
 
-  const handleSaveStudentNote = async (studentId: string, text: string) => {
-    const r = getScopedRecords(data.records, role).find((x) => x.id === studentId);
+  const handleSaveStudentNote = async (
+    oppOrId: string,
+    text: string,
+    internal = false,
+  ) => {
+    const r = findStudentByKey(getScopedRecords(data.records, role), oppOrId);
     if (!r) return;
     const rev = await commitRoom('note', {
       opp: r.opp,
       campus: r.campus,
       who: actorName(role, teamAdvisor),
       text,
+      internal,
       date: new Date().toISOString(),
     });
-    if (rev !== null) showToast('Anotación guardada');
+    if (rev !== null) showToast(internal ? 'Nota interna guardada' : 'Anotación guardada');
   };
 
   const handleSaveCalendarRule = async (rule: CalendarRule) => {
@@ -789,14 +1041,121 @@ export default function App() {
     }
   };
 
+  // Chunked operational Salesforce cut application with atomic activation & retry
+  const runChunkedCutUpload = async (params: {
+    rows: Array<Record<string, unknown>>;
+    cut: ReturnType<typeof buildCutCommitPayload>['cut'];
+    scope: 'full' | 'partial';
+    uploadId?: string;
+    startFromChunk?: number;
+  }) => {
+    if (datasetMode === 'scale90d') {
+      const nextRev = revRef.current + 1;
+      setData((prev) =>
+        applyRoomEvent(prev, {
+          kind: 'cut',
+          body: { rows: params.rows, cut: params.cut, reverse: null },
+          rev: nextRev,
+        }),
+      );
+      revRef.current = nextRev;
+      setCutProgress(null);
+      setModal(null);
+      showToast(`Corte aplicado en memoria · ${params.cut.id}`);
+      return;
+    }
+    if (busyRef.current) {
+      showToast('Espera la sincronización en curso e intenta de nuevo');
+      return;
+    }
+    busyRef.current = true;
+    try {
+      const res = await postChunkedCut({
+        roomId,
+        startRev: revRef.current,
+        rows: params.rows,
+        cut: params.cut,
+        scope: params.scope,
+        uploadId: params.uploadId,
+        startFromChunk: params.startFromChunk,
+        onProgress: setCutProgress,
+      });
+      if (!res.ok) {
+        failedCutRetryRef.current = {
+          rows: params.rows,
+          cut: params.cut,
+          scope: params.scope,
+          uploadId: res.uploadId,
+          failedChunkIndex: res.failedChunkIndex,
+        };
+        if (res.rev > revRef.current) {
+          // Catch up local state with any staged chunks already persisted
+          const { events: incoming } = await fetchRoomEvents(roomId, revRef.current);
+          if (incoming.length > 0) {
+            setData((prev) => {
+              let next = prev;
+              for (const item of incoming) {
+                if (item.rev > revRef.current) {
+                  next = applyRoomEvent(next, item);
+                  revRef.current = item.rev;
+                }
+              }
+              return next;
+            });
+          }
+        }
+        showToast(res.error);
+        return;
+      }
+
+      failedCutRetryRef.current = null;
+      // Replay committed events from server/local store so state matches exact persisted version
+      const { events: incoming, mode } = await fetchRoomEvents(roomId, revRef.current);
+      if (incoming.length > 0) {
+        setData((prev) => {
+          let next = prev;
+          for (const item of incoming) {
+            if (item.rev > revRef.current) {
+              next = applyRoomEvent(next, item);
+              revRef.current = item.rev;
+            }
+          }
+          return next;
+        });
+      }
+      setRoomStatus(mode === 'local' ? 'local' : 'connected');
+      setCutProgress(null);
+      setModal(null);
+      showToast(
+        `Corte aplicado · ${params.cut.id} (${res.chunkCount} lote${res.chunkCount === 1 ? '' : 's'})`,
+      );
+    } catch {
+      showToast('Error de red durante la carga del corte; el corte anterior sigue intacto');
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
   const handleApplyCut = async (preview: CutDryRunResult) => {
     if (role !== 'admin' || preview.errors.length > 0) return;
     const payload = buildCutCommitPayload(preview, data, ev);
-    const rev = await commitRoom('cut', { ...payload, reverse: null });
-    if (rev !== null) {
-      setModal(null);
-      showToast(`Corte aplicado · ${payload.cut.id}`);
-    }
+    await runChunkedCutUpload({
+      rows: payload.rows,
+      cut: payload.cut,
+      scope: preview.full ? 'full' : 'partial',
+    });
+  };
+
+  const handleRetryCut = async () => {
+    const failed = failedCutRetryRef.current;
+    if (!failed) return;
+    await runChunkedCutUpload({
+      rows: failed.rows,
+      cut: failed.cut,
+      scope: failed.scope,
+      uploadId: failed.uploadId,
+      startFromChunk: failed.failedChunkIndex,
+    });
   };
 
   const handleReverseCut = async (cutId: string) => {
@@ -857,31 +1216,121 @@ export default function App() {
     }
   };
 
-  // CSV Export helpers
+  // Guided demo walkthrough ("Probar este caso") — skippable, resets ONLY practice case
+  const handleResetPracticeCase = async () => {
+    if (!practiceRecord) return;
+    const rev = await commitRoom('scenario', {
+      op: 'resetPractice',
+      opp: practiceRecord.opp,
+    });
+    if (rev !== null) {
+      setRole('director');
+      setTeamAdvisor('');
+      setPage('home');
+      setGuidedStep(1);
+      setModal(null);
+      showToast(`Caso práctico reiniciado (${practiceRecord.id}) sin afectar el resto de la sala`);
+    }
+  };
+
+  const guidedStepDef: GuidedStepDef | null = useMemo(() => {
+    if (guidedStep === null || !practiceRecord) return null;
+    const opp = practiceRecord.opp;
+    const task = data.teamTasks[opp];
+    if (guidedStep === 1) {
+      return {
+        step: 1,
+        total: 4,
+        title: `Director · Confirmar alumno en campus (${practiceRecord.id})`,
+        description:
+          'Este alumno figura como Ilocalizable en Postventa pero ya registró evidencia de asistencia. Abre su expediente o marca asistencia Sí para confirmarlo.',
+        ctaLabel: 'Confirmar asistencia Sí',
+        onCta: async () => {
+          await handleMarkStudent(opp, 'Sí', false);
+          setGuidedStep(2);
+        },
+      };
+    }
+    if (guidedStep === 2) {
+      return {
+        step: 2,
+        total: 4,
+        title: 'Director · Avisar a Postventa sin alterar su estatus',
+        description:
+          'Envía un aviso al equipo de Postventa indicando que el alumno sí está en campus. El estatus oficial de Postventa se mantiene intacto hasta que Postventa lo valide.',
+        ctaLabel: 'Abrir aviso a Postventa',
+        onCta: () => {
+          setModal({ type: 'pvCase', opp });
+        },
+      };
+    }
+    if (guidedStep === 3) {
+      return {
+        step: 3,
+        total: 4,
+        title: 'Postventa · Gestionar y responder al campus',
+        description:
+          'Cambia al perfil de Asesor A (o Team Leader) en Demo completa para responder al campus y opcionalmente agregar una nota interna.',
+        ctaLabel: 'Ir a Asesor A y abrir tarea',
+        onCta: () => {
+          setEdition('completo');
+          setRole('advisor');
+          setTeamAdvisor('Asesor A');
+          setPage('board');
+          if (task) {
+            setModal({ type: 'task', opp, openedRevision: task.revision });
+          } else {
+            showToast('Primero envía el aviso en el paso 2 para generar el folio PV');
+          }
+        },
+      };
+    }
+    return {
+      step: 4,
+      total: 4,
+      title: 'Director y Operaciones · Verificar privacidad y avance en vivo',
+      description:
+        'Regresa como Director para consultar la respuesta pública (sin ver nombre del asesor ni notas internas), o cambia a Operaciones para revisar la proyección sin ruido de Postventa.',
+      ctaLabel: 'Ver respuesta como Director',
+      onCta: () => {
+        setRole('director');
+        setTeamAdvisor('');
+        setPage('home');
+        setModal({ type: 'pvCase', opp });
+      },
+    };
+  }, [guidedStep, practiceRecord, data.teamTasks]);
+
+  // CSV Export helpers (V0.8: include Oportunidad, NEVER leak Asesor for Director/Operations)
   const exportCurrentStudents = () => {
+    const includeAdvisor = canSeeAdvisorIdentity(role);
     const list =
       page === 'students' || page === 'attendance'
         ? filteredActiveRows.filter((r) =>
             studentMatchesFilters(r, ev, source, attFilter, query),
           )
         : filteredActiveRows;
+    const headers = [
+      'Oportunidad',
+      'Matrícula',
+      'Alumno',
+      'Campus',
+      'Zona',
+      'Periodo',
+      'Estatus',
+      'Estatus documentos',
+      'Términos y condiciones',
+      'Evento',
+      'Director',
+      'Biométrico',
+      'Comparación',
+      ...(includeAdvisor ? ['Asesor'] : []),
+    ];
     downloadCsvFile(
       [
-        [
-          'Matrícula',
-          'Alumno',
-          'Campus',
-          'Zona',
-          'Periodo',
-          'Estatus',
-          'Estatus documentos',
-          'Términos y condiciones',
-          'Evento',
-          'Director',
-          'Biométrico',
-          'Comparación',
-        ],
+        headers,
         ...list.map((r) => [
+          r.opp,
           r.id,
           r.name,
           r.campus,
@@ -894,6 +1343,7 @@ export default function App() {
           r.att[ev]?.director || 'Pendiente',
           r.att[ev]?.bio || 'Pendiente',
           compareAttendance(r, ev),
+          ...(includeAdvisor ? [r.advisor] : []),
         ]),
       ],
       'UTC_demo_filtrado.csv',
@@ -906,6 +1356,7 @@ export default function App() {
     downloadCsvFile(
       [
         [
+          'Oportunidad',
           'Matrícula',
           'Alumno',
           'Campus',
@@ -919,6 +1370,7 @@ export default function App() {
           'Términos y condiciones',
         ],
         ...list.map((r) => [
+          r.opp,
           r.id,
           r.name,
           r.campus,
@@ -943,6 +1395,7 @@ export default function App() {
       [
         [
           'Folio',
+          'Oportunidad',
           'Matrícula',
           'Plantel',
           'Tipo',
@@ -955,6 +1408,7 @@ export default function App() {
         ],
         ...list.map((t) => [
           t.id,
+          t.opp || '',
           t.student,
           t.campus,
           t.type,
@@ -995,6 +1449,7 @@ export default function App() {
     downloadCsvFile(
       [
         [
+          'Oportunidad',
           'Matrícula',
           'Alumno',
           'Campus',
@@ -1007,6 +1462,7 @@ export default function App() {
           'Recompra',
         ],
         ...filteredRecompraRows.map((r) => [
+          r.opp,
           r.id,
           r.name,
           r.campus,
@@ -1057,7 +1513,9 @@ export default function App() {
       role={role}
       teamAdvisor={teamAdvisor}
       roster={roster}
+      teamLeaders={teamLeaders}
       edition={edition}
+      datasetMode={datasetMode}
       page={activePage}
       sidebarFolded={sidebarFolded}
       mobileMenuOpen={mobileMenuOpen}
@@ -1067,6 +1525,7 @@ export default function App() {
       onNavigate={handleNavigate}
       onRoleChange={handleRoleChange}
       onEditionChange={handleEditionChange}
+      onDatasetModeChange={handleDatasetModeChange}
       onToggleSidebar={() => {
         const next = !sidebarFolded;
         setSidebarFolded(next);
@@ -1075,6 +1534,32 @@ export default function App() {
       onToggleMobileMenu={setMobileMenuOpen}
       onShareRoom={handleShareRoom}
     >
+      {guidedStepDef && (
+        <GuidedDemoBar
+          current={guidedStepDef}
+          onNext={() => setGuidedStep((s) => (s !== null ? Math.min(4, s + 1) : null))}
+          onSkip={() => setGuidedStep(null)}
+          onResetCase={handleResetPracticeCase}
+        />
+      )}
+
+      {navOrigin && activePage !== navOrigin.fromPage && (
+        <ReturnContextBanner
+          originLabel={navOrigin.label}
+          detail={navOrigin.detail}
+          onReturn={() => {
+            const backTo = navOrigin.fromPage;
+            setNavOrigin(null);
+            setPage(backTo);
+            setFilters(EMPTY_FILTERS);
+            setAttFilter('Todos');
+            setQuery('');
+            window.scrollTo(0, 0);
+          }}
+          onDismiss={() => setNavOrigin(null)}
+        />
+      )}
+
       {activePage === 'home' && role === 'director' && (
         <DirectorHomeView
           rows={filteredActiveRows}
@@ -1087,6 +1572,7 @@ export default function App() {
           pvDemoContact={data.pvDemoContact}
           teamTasks={data.teamTasks}
           tickets={scopedTickets}
+          cutHistory={data.cutHistory}
           onEventChange={setEv}
           onFiltersChange={(f) => {
             setFilters(f);
@@ -1100,13 +1586,37 @@ export default function App() {
           onOpenBulk={() => setModal({ type: 'bulk', source: 'director', event: ev })}
           onOpenDates={() => setModal({ type: 'campusDates' })}
           onOpenPostventa={(st = '', pendingOnly = false) => {
+            setNavOrigin({
+              fromPage: 'home',
+              label: 'Mi campus',
+              detail: pendingOnly
+                ? 'Avisos pendientes'
+                : st
+                  ? `Postventa: ${st}`
+                  : 'Avance postventa',
+            });
             setPvSelected(st);
             setPvPending(pendingOnly);
             setPvPage(0);
             setPage('postventa');
             window.scrollTo(0, 0);
           }}
+          onOpenPvCase={(opp) => setModal({ type: 'pvCase', opp })}
+          onStartGuidedCase={() => {
+            setGuidedStep(1);
+            if (practiceRecord) {
+              setModal({ type: 'student', id: practiceRecord.opp });
+            }
+          }}
           onOpenDocuments={(preset) => {
+            setNavOrigin({
+              fromPage: 'home',
+              label: 'Mi campus',
+              detail:
+                preset?.terms === 'Atencion'
+                  ? 'Documentos / TyC pendientes'
+                  : 'Documentos y TyC',
+            });
             setDocPreset({
               doc: preset?.doc || 'Todos',
               terms: preset?.terms || 'Todos',
@@ -1116,8 +1626,8 @@ export default function App() {
             window.scrollTo(0, 0);
           }}
           onOpenRecompra={handleOpenRecompra}
-          onOpenStudent={(id) => setModal({ type: 'student', id })}
-          onMarkStudent={(id, val) => handleMarkStudent(id, val, false)}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
+          onMarkStudent={(opp, val) => handleMarkStudent(opp, val, false)}
           onNewTicket={() => setModal({ type: 'newTicket' })}
           onNavigate={handleNavigate}
           onExportCsv={exportCurrentStudents}
@@ -1133,6 +1643,8 @@ export default function App() {
           officialSource={data.officialSource}
           filters={filters}
           campuses={data.campuses}
+          goals={data.goals}
+          cutHistory={data.cutHistory}
           onEventChange={setEv}
           onFiltersChange={setFilters}
           onClearFilters={() => setFilters(EMPTY_FILTERS)}
@@ -1152,6 +1664,10 @@ export default function App() {
           officialSource={data.officialSource}
           filters={filters}
           campuses={data.campuses}
+          goals={data.goals}
+          cutHistory={data.cutHistory}
+          teamTasks={data.teamTasks}
+          pvDemoContact={data.pvDemoContact}
           sortDir={sortDir}
           onEventChange={setEv}
           onFiltersChange={setFilters}
@@ -1159,6 +1675,7 @@ export default function App() {
           onToggleSort={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
           onRouteAttendance={handleRouteAttendance}
           onDrillStudents={handleDrillStudents}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
           onOpenRecompra={handleOpenRecompra}
           onNavigate={handleNavigate}
           onExportCsv={exportCurrentStudents}
@@ -1197,12 +1714,12 @@ export default function App() {
           onAttFilterChange={setAttFilter}
           onPageChange={setPageIdx}
           onToggleSort={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-          onMark={(id, val) => handleMarkStudent(id, val, false)}
+          onMark={(opp, val) => handleMarkStudent(opp, val, false)}
           onOpenBulk={() => setModal({ type: 'bulk', source: 'director', event: ev })}
           onOpenBioImport={() => setModal({ type: 'bioEvent' })}
           onOpenDates={() => setModal({ type: 'campusDates' })}
-          onOpenStudent={(id) => setModal({ type: 'student', id })}
-          onNewTicket={(id) => setModal({ type: 'newTicket', studentId: id })}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
+          onNewTicket={(opp) => setModal({ type: 'newTicket', studentId: opp })}
           onDrillCampus={(campus, attF) =>
             handleDrillStudents(attF, { campus: [campus] })
           }
@@ -1225,7 +1742,7 @@ export default function App() {
             setFilters(EMPTY_FILTERS);
             setPageIdx(0);
           }}
-          onOpenStudent={(id) => setModal({ type: 'student', id })}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
           onOpenPvCase={role === 'director' ? (opp) => setModal({ type: 'pvCase', opp }) : undefined}
           onExportCsv={exportDocumentsCsv}
         />
@@ -1260,7 +1777,7 @@ export default function App() {
           onQueryChange={setQuery}
           onAttFilterChange={setAttFilter}
           onPageChange={setPageIdx}
-          onOpenStudent={(id) => setModal({ type: 'student', id })}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
           onExportCsv={exportCurrentStudents}
           onExportRecompraCsv={exportRecompraStudents}
         />
@@ -1293,10 +1810,10 @@ export default function App() {
             setPvPage(0);
           }}
           onPageChange={setPvPage}
-          onOpenStudent={(id) => setModal({ type: 'student', id })}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
           onOpenCase={(opp) => setModal({ type: 'pvCase', opp })}
           tickets={data.tickets}
-          onNewTicket={(studentId) => setModal({ type: 'newTicket', studentId })}
+          onNewTicket={(opp) => setModal({ type: 'newTicket', studentId: opp })}
           onOpenTicket={(ticketId) => setModal({ type: 'ticket', id: ticketId })}
         />
       )}
@@ -1306,6 +1823,8 @@ export default function App() {
           role={role}
           teamAdvisor={teamAdvisor}
           roster={roster}
+          teamUsers={data.teamUsers}
+          teams={data.teams}
           teamTasks={data.teamTasks}
           boardScope={boardScope}
           boardCampus={boardCampus}
@@ -1356,6 +1875,9 @@ export default function App() {
       {activePage === 'productivity' && (
         <ProductivityView
           role={role}
+          teamActor={teamAdvisor}
+          teamUsers={data.teamUsers}
+          teams={data.teams}
           rows={filteredActiveRows}
           ev={ev}
           source={source}
@@ -1372,6 +1894,9 @@ export default function App() {
       {activePage === 'risks' && (
         <RisksView
           role={role}
+          teamActor={teamAdvisor}
+          teamUsers={data.teamUsers}
+          teams={data.teams}
           rowsWithAbsent={filteredWithAbsentRows}
           ev={ev}
           events={data.events}
@@ -1380,14 +1905,21 @@ export default function App() {
           campuses={data.campuses}
           calendarRules={data.calendarRules}
           tickets={scopedTickets}
+          pvDemoContact={data.pvDemoContact}
           riskKey={riskKey}
           onEventChange={setEv}
           onSourceChange={setSource}
           onFiltersChange={setFilters}
           onClearFilters={() => setFilters(EMPTY_FILTERS)}
           onSelectRisk={setRiskKey}
-          onOpenStudent={(id) => setModal({ type: 'student', id })}
+          onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
+          onOpenPvCase={(opp) => setModal({ type: 'pvCase', opp })}
           onOpenLateTickets={() => {
+            setNavOrigin({
+              fromPage: 'risks',
+              label: 'Radar de riesgos',
+              detail: 'Incidencias > 48 h',
+            });
             setTicketFilters({
               ...EMPTY_TICKET_FILTERS,
               state: ['Abiertas'],
@@ -1415,7 +1947,11 @@ export default function App() {
           records={data.records}
           cutHistory={data.cutHistory}
           lastImport={data.lastImport}
-          onOpenCut={() => setModal({ type: 'cut' })}
+          roomId={roomId}
+          onOpenCut={() => {
+            setCutProgress(null);
+            setModal({ type: 'cut' });
+          }}
           onOpenBio={() => setModal({ type: 'bioEvent' })}
           onDownloadTemplate={downloadTemplateCsv}
           onOpenCutDetail={(id) => setModal({ type: 'cutDetail', id })}
@@ -1439,6 +1975,9 @@ export default function App() {
         <AdminView
           users={data.users}
           campuses={data.campuses}
+          catalogs={data.catalogs}
+          goals={data.goals}
+          datasetMode={datasetMode}
           officialSource={data.officialSource}
           onNewUser={() => setModal({ type: 'newUser' })}
           onToggleUser={handleToggleUser}
@@ -1447,6 +1986,8 @@ export default function App() {
           }
           onOfficialSourceChange={handleOfficialSourceChange}
           onNewCampus={() => setModal({ type: 'newCampus' })}
+          onAddCatalogItem={handleAddCatalogItem}
+          onDatasetModeChange={handleDatasetModeChange}
           onNavigate={handleNavigate}
         />
       )}
@@ -1457,7 +1998,12 @@ export default function App() {
         role={role}
         teamAdvisor={teamAdvisor}
         ev={ev}
-        onClose={() => setModal(null)}
+        roomId={roomId}
+        cutProgress={cutProgress}
+        onClose={() => {
+          setCutProgress(null);
+          setModal(null);
+        }}
         onOpenModal={setModal}
         onMarkStudent={handleMarkStudent}
         onConfirmJustify={handleConfirmJustify}
@@ -1471,13 +2017,16 @@ export default function App() {
           else setModal(null);
         }}
         onSaveTask={handleSaveTask}
+        onUpdatePvStatus={handleUpdatePvStatus}
         onCreateAdvisor={handleCreateAdvisor}
+        onToggleAdvisor={handleToggleAdvisor}
         onCreateTicket={handleCreateTicket}
         onReplyTicket={handleReplyTicket}
         onAssignTicket={handleAssignTicket}
         onSaveCalendarRule={handleSaveCalendarRule}
         onCreateEvent={handleCreateEvent}
         onApplyCut={handleApplyCut}
+        onRetryCut={handleRetryCut}
         onReverseCut={handleReverseCut}
         onDownloadTemplate={downloadTemplateCsv}
         onCreateUser={handleCreateUser}

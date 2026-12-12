@@ -1,0 +1,94 @@
+GESTOR UTC V0.8 | Encargo para Neo
+Preparación del piloto de la nueva generación web
+
+Trabaja sobre la versión actual del Gestor UTC en React y TypeScript. Implementa los cambios, ejecuta las pruebas y entrégame una versión que pueda demostrar a Dirección, Operaciones y Postventa.
+
+Repositorio
+https://github.com/ElHombrePAN/GESTOR-UTC
+
+Referencia de la experiencia web
+https://elhombrepan.github.io/GESTOR-UTC/
+
+OBJETIVO DE LA DEMOSTRACIÓN
+
+Un director encuentra en el salón a un alumno que Postventa tiene como ilocalizable. Debe poder identificar su inscripción, registrar la asistencia, avisar al equipo y consultar la respuesta. El asesor recibe la tarea, el supervisor puede reasignarla y Operaciones ve actualizarse el avance del plantel. Cada perfil debe poder explicar sus cifras.
+
+Usa una rama de trabajo y conserva la versión pública como referencia. Mantén el diseño institucional, los filtros colapsables, la navegación móvil, las gráficas, los módulos actuales y las dos modalidades de demostración. Usa exclusivamente datos ficticios. Trabaja con el almacenamiento de prueba de la aplicación y deja el diseño físico de la base de datos para después de validar las reglas. Entrega una versión revisable antes de desplegar cambios en la URL pública.
+
+PRIMERA ENTREGA | CORREGIR LO QUE AFECTA LA OPERACIÓN
+
+1. Hacer que el corte se pueda guardar y recuperar
+
+Reproduce en Administrador > Centro de importaciones > Actualizar base Salesforce > Generar corte de ejemplo > Comparar y validar > Aplicar corte validado.
+
+En la versión revisada, 1,379 filas daban 2 altas, 2 cambios, 1 ausencia y 0 errores. Al aplicar aparecía «Datos de demostración inválidos». Revisa el contrato entre buildCutCommitPayload en src/lib/domain.ts y la validación de cortes en src/lib/roomStore.ts. En la revisión, la escritura rechazaba recompra, docStatus y termsAccepted. Valida y conserva esos campos durante la importación, lectura y reversión. Mantén compatibilidad con los cortes anteriores.
+
+Comprueba que la vista previa coincide con el resultado después de recargar. Si el almacenamiento falla, muestra la causa y conserva el corte previo. Un reintento debe producir un único corte.
+
+2. Resolver la identidad de la inscripción
+
+Usa el ID de oportunidad de Salesforce de 18 caracteres como referencia de origen de la inscripción. Mantén la matrícula como criterio de búsqueda. Una persona puede tener varias oportunidades, incluso en el mismo campus y periodo.
+
+Revisa búsqueda, ficha, captura individual y masiva, notas, avisos, tickets, auditoría, exportaciones y reversión. Si una matrícula tiene varias coincidencias autorizadas, muestra campus, periodo, programa y estatus para elegir. En una carga masiva, aparta las coincidencias ambiguas para revisión. Distingue una oportunidad duplicada en el archivo de dos oportunidades con la misma matrícula. Trata los registros históricos ambiguos como casos pendientes de conciliación.
+
+Prueba obligatoria. Crea dos oportunidades con la misma matrícula. Cambia la asistencia de una, abre un ticket y revierte la captura. Verifica que sólo esa oportunidad recibió los movimientos y que se conserva el ticket.
+
+3. Corregir las diferencias entre tarjetas y listados
+
+Usa un criterio de filtrado común para el indicador, la lista y el CSV. Conserva alcance del perfil, campus, periodo, evento y filtros al navegar. Explica qué se está contando y permite volver al contexto anterior.
+
+En la demo original de Ecatepec, Mi campus debe mostrar juntos 54 de 58 validados o admitidos (93.1%) y 48 de 58 admitidos (82.8%). Al abrir una tarjeta deben aparecer exactamente las oportunidades que la integran.
+
+La tarjeta de 18 expedientes pendientes abría sólo los 6 con documentos faltantes. Ábrela con Documentos = Todos y TyC = Por completar. Permite consultar después los 6 faltantes. Cuenta una sola vez a quien tenga dos pendientes. Etiqueta los 4 casos de seguimiento como «Mostrando 4 de 58». Calcula las cifras desde los datos, incluso cuando la selección quede vacía.
+
+4. Validar cortes de tamaño operativo
+
+Prueba la carga de 11,821 registros ficticios y otra de 15,000. En la prueba anterior, el envío de 11,821 filas ocupó 4,740,489 bytes y el límite por operación era de 1,500,000. Mide el tamaño serializado y el espacio disponible en el navegador.
+
+Implementa una carga por partes con progreso y reintento. Valida el conjunto completo y activa una única versión al terminar. Repetir un lote debe ser seguro. Una actualización parcial conserva a quienes no vienen en el archivo. Sólo un corte completo confirmado puede marcar ausencias dentro de su alcance. Simula una interrupción a la mitad, una reaparición y una reversión posterior a una edición manual. Conserva los cambios posteriores y la bitácora.
+
+SEGUNDA ENTREGA | DEMOSTRAR EL TRABAJO ENTRE EQUIPOS
+
+5. Incorporar el escenario «El alumno sí está en campus»
+
+En Mi campus y Radar de riesgos agrega «Asistió y requiere seguimiento». Activa la señal al coincidir asistencia positiva del evento con Ilocalizable o En riesgo de baja. Muestra las dos evidencias y sus fechas. El director confirma el hallazgo y elige Avisar a Postventa. La asistencia por sí sola conserva el estatus de Postventa.
+
+Genera un folio y dirige la tarea al asesor activo vinculado a la oportunidad. Si falta una asignación válida, déjala visible en Sin asignar para el supervisor. Al repetir el aviso, conserva el hilo y evita duplicados por doble clic. Permite reasignar, responder, resolver y comprobar la respuesta desde el plantel.
+
+Incluye una guía breve dentro de las pantallas con la opción «Probar este caso». Resalta el siguiente control, permite omitir la ayuda y restablece únicamente el escenario de práctica al repetirlo.
+
+6. Ajustar las vistas por perfil
+
+- Director. Su plantel, admisión, asistencia, documentación, casos y respuestas públicas. Oculta la identidad del asesor y las notas internas también en búsquedas y exportaciones.
+- Operaciones. Comparación por zona y campus, admisión, validación, asistencia, documentos y recompra informativa. Excluye tableros de Postventa, productividad y gestión de asesores.
+- Asesor. Tareas propias, prioridad, antigüedad, siguiente acción y respuesta al campus.
+- Team Leader. Integrantes de su equipo, distribución de trabajo, casos pendientes y reasignación dentro de su alcance.
+- Supervisor. Concentrador general, altas y bajas de asesores, equipos, pendientes sin dueño y escalamiento. Los usuarios y sus vistas deben generarse a partir del alta.
+- Banner. Folio, responsable, motivos, solicitud de información, resolución, confirmación y reapertura.
+- Administrador. Usuarios, roles, catálogos, metas, ventanas de captura y cortes.
+
+En «Campus y Op.» mantén únicamente Dirección y Operaciones. En modo local indica «Guardado en este navegador» y permite simular el flujo al cambiar de perfil. Reserva «Recibido por Postventa» para una entrega confirmada. Distingue la simulación local de la prueba real con dos equipos independientes.
+
+TERCERA ENTREGA | PREPARAR LOS DATOS QUE NECESITA LA WEB
+
+7. Catálogos y ficha 360°
+
+Permite administrar plantel, zona, periodo, programa, nivel, turno, evento, equipo y asesor con identificadores estables y equivalencias de importación. Incluye los 21 planteles del histórico. En la versión revisada faltaban Los Reyes, Toreo, Puebla, Tlalnepantla y Martín Carrera. Prueba los periodos 202742 y 202720 y turnos codificados como «MATU~ MATUTINO». Reporta los valores que requieren correspondencia.
+
+En la ficha reúne inscripción, matrícula de origen, pago, beneficios, documentos, TyC, asistencia por evento, contacto, riesgo, avisos, tickets e historial según el perfil. Mantén separados el estatus académico y el seguimiento de Postventa. La clasificación NI o RI requiere un dato de origen. Si faltan evidencias de firma, pago o asistencia, identifica qué queda por verificar.
+
+8. Indicadores e historia
+
+Muestra en cada indicador su numerador, denominador, corte y fuente. Para reproducir el histórico inicialmente, usa la marca de Dirección como referencia de sentados. Conserva por separado biométrico, Automation y otras evidencias. Distingue Sí, No y Pendiente. Una ausencia de coincidencia en una lista de positivos queda pendiente de revisión.
+
+Genera 90 días de actividad ficticia reproducible con 15,000 registros distribuidos entre los planteles. Mantén disponible el escenario pequeño para comparar resultados. Conserva fechas completas de pago, validación, admisión, cambios de asesor y gestiones. Calcula mes y año desde las fechas. Incluye evolución diaria, variación frente al corte anterior, faltantes a meta y recuperación de casos. Si se muestra una proyección, explica el método y el periodo utilizado.
+
+Demuestra que el supervisor puede responder cuántas oportunidades estaban ilocalizables al inicio del periodo, cuántas recibieron un aviso de campus, cuántas tuvieron contacto confirmado después y cuántas terminaron admitidas con asistencia. Usa una misma cohorte, fechas trazables y una lista consultable para cada resultado. Distingue un aviso recibido de una recuperación confirmada.
+
+CRITERIO DE ENTREGA
+
+Ejecuta las fases en orden. Si un bloqueo persiste, registra la causa y continúa los puntos independientes. Prueba los recorridos desde la interfaz en escritorio y móvil. Incluye pruebas de regresión para importación, identidad, filtros y visibilidad por rol.
+
+Devuélveme la rama o versión revisable, los pasos para ejecutar la demo, el resultado de cada prueba y cualquier bloqueo pendiente. Distingue las pruebas locales de las realizadas entre equipos. Identifica las decisiones que necesitan aprobación de Operaciones y Postventa antes de diseñar las tablas, en especial el tratamiento de bajas, la clasificación NI/RI, la fuente oficial de asistencia y la definición de alumno recuperado.
+
+La presentación debe poder recorrerse en tres minutos desde el hallazgo del director hasta la respuesta de Postventa, con el historial y el impacto en los indicadores a la vista.

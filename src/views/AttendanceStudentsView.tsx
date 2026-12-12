@@ -102,6 +102,10 @@ export function StudentTableSection({
   const matched = rows.filter((r) =>
     studentMatchesFilters(r, ev, source, attFilter, query),
   );
+  const matriculaCounts = new Map<string, number>();
+  for (const r of rows) {
+    matriculaCounts.set(r.id, (matriculaCounts.get(r.id) || 0) + 1);
+  }
   const qNorm = query.trim().toLowerCase();
   const recompraHits = qNorm
     ? recompraRows.filter((r) =>
@@ -279,7 +283,7 @@ export function StudentTableSection({
                 <span className="text-[11.5px] text-[#66788a]">
                   ({r.program} · {r.turn})
                 </span>
-                <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                   Ver ficha RI
                 </Button>
               </div>
@@ -331,7 +335,7 @@ export function StudentTableSection({
                       ? 'ring-2 ring-[#14653d] ring-inset'
                       : ''
                   }
-                  onClick={() => onMark(singleMatch.id, 'Sí')}
+                  onClick={() => onMark(singleMatch.opp, 'Sí')}
                 >
                   <Check className="h-4 w-4" /> Sí asistió
                 </Button>
@@ -342,7 +346,7 @@ export function StudentTableSection({
                       ? 'ring-2 ring-[#a32836] ring-inset'
                       : ''
                   }
-                  onClick={() => onMark(singleMatch.id, 'No')}
+                  onClick={() => onMark(singleMatch.opp, 'No')}
                 >
                   <X className="h-4 w-4" /> No asistió
                 </Button>
@@ -352,7 +356,7 @@ export function StudentTableSection({
                 Captura no disponible · revisar calendario o estatus
               </span>
             )}
-            <Button size="sm" onClick={() => onOpenStudent(singleMatch.id)}>
+            <Button size="sm" onClick={() => onOpenStudent(singleMatch.opp)}>
               Ver ficha
             </Button>
           </div>
@@ -392,16 +396,24 @@ export function StudentTableSection({
               const eligible = isEligibleForCapture(calendarRules, r, ev, role);
               const dirVal = r.att[ev]?.director || 'Pendiente';
               const bioVal = r.att[ev]?.bio || 'Pendiente';
+              const isMultiOpp = (matriculaCounts.get(r.id) || 0) > 1;
               return (
-                <tr key={r.id} className="hover:bg-[#f7faff]">
+                <tr key={r.opp} className="hover:bg-[#f7faff]">
                   <td className="border-b border-[#edf1f5] px-2.5 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => onOpenStudent(r.id)}
-                      className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
-                    >
-                      {r.id}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudent(r.opp)}
+                        className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
+                      >
+                        {r.id}
+                      </button>
+                      {isMultiOpp && (
+                        <span className="rounded-[4px] bg-[#fff4dd] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#92600d]">
+                          {r.period} · …{r.opp.slice(-6)}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[12px] text-[#5f7286]">{r.name}</div>
                   </td>
                   <td className="border-b border-[#edf1f5] px-2.5 py-2.5">{r.campus}</td>
@@ -429,14 +441,14 @@ export function StudentTableSection({
                           <Button
                             size="sm"
                             variant={dirVal === 'Sí' ? 'yes' : 'default'}
-                            onClick={() => onMark(r.id, 'Sí')}
+                            onClick={() => onMark(r.opp, 'Sí')}
                           >
                             Sí
                           </Button>
                           <Button
                             size="sm"
                             variant={dirVal === 'No' ? 'no' : 'default'}
-                            onClick={() => onMark(r.id, 'No')}
+                            onClick={() => onMark(r.opp, 'No')}
                           >
                             No
                           </Button>
@@ -445,7 +457,7 @@ export function StudentTableSection({
                         <StatusBadge value="No disponible" />
                       )}
                       {role !== 'banner' && (
-                        <Button size="sm" onClick={() => onNewTicket(r.id)}>
+                        <Button size="sm" onClick={() => onNewTicket(r.opp)}>
                           Incidencia
                         </Button>
                       )}
@@ -471,20 +483,28 @@ export function StudentTableSection({
           const eligible = isEligibleForCapture(calendarRules, r, ev, role);
           const dirVal = r.att[ev]?.director || 'Pendiente';
           const bioVal = r.att[ev]?.bio || 'Pendiente';
+          const isMultiOpp = (matriculaCounts.get(r.id) || 0) > 1;
           return (
             <article
-              key={r.id}
+              key={r.opp}
               className="rounded-[10px] border border-[#e2e9f0] bg-white p-3.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenStudent(r.id)}
-                    className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
-                  >
-                    {r.id}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenStudent(r.opp)}
+                      className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
+                    >
+                      {r.id}
+                    </button>
+                    {isMultiOpp && (
+                      <span className="rounded-[4px] bg-[#fff4dd] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#92600d]">
+                        {r.period} · …{r.opp.slice(-6)}
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[13.5px] font-semibold text-[#13283d]">
                     {r.name}
                   </div>
@@ -514,7 +534,7 @@ export function StudentTableSection({
                       size="sm"
                       variant={dirVal === 'Sí' ? 'yes' : 'default'}
                       className="flex-1"
-                      onClick={() => onMark(r.id, 'Sí')}
+                      onClick={() => onMark(r.opp, 'Sí')}
                     >
                       Sí asistió
                     </Button>
@@ -522,7 +542,7 @@ export function StudentTableSection({
                       size="sm"
                       variant={dirVal === 'No' ? 'no' : 'default'}
                       className="flex-1"
-                      onClick={() => onMark(r.id, 'No')}
+                      onClick={() => onMark(r.opp, 'No')}
                     >
                       No asistió
                     </Button>
@@ -531,7 +551,7 @@ export function StudentTableSection({
                   <StatusBadge value="No disponible" />
                 )}
                 {role !== 'banner' && (
-                  <Button size="sm" onClick={() => onNewTicket(r.id)}>
+                  <Button size="sm" onClick={() => onNewTicket(r.opp)}>
                     Incidencia
                   </Button>
                 )}
@@ -979,7 +999,7 @@ export function RecompraTableSection({
                 <td className="border-b border-[#edf1f5] px-3 py-2.5">
                   <button
                     type="button"
-                    onClick={() => onOpenStudent(r.id)}
+                    onClick={() => onOpenStudent(r.opp)}
                     className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
                   >
                     {r.id}
@@ -1006,7 +1026,7 @@ export function RecompraTableSection({
                   </span>
                 </td>
                 <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
-                  <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                  <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                     Ver ficha
                   </Button>
                 </td>
@@ -1037,7 +1057,7 @@ export function RecompraTableSection({
               <div>
                 <button
                   type="button"
-                  onClick={() => onOpenStudent(r.id)}
+                  onClick={() => onOpenStudent(r.opp)}
                   className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
                 >
                   {r.id}
@@ -1056,7 +1076,7 @@ export function RecompraTableSection({
               <span>
                 {r.level} · {r.period} · {r.status}
               </span>
-              <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+              <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                 Ver ficha
               </Button>
             </div>
@@ -1310,7 +1330,7 @@ function DirectoryTableSection({
                   {r.id}
                 </span>
                 <span className="text-[#455a70]">{r.name}</span>
-                <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                   Ver ficha RI
                 </Button>
               </div>
@@ -1356,7 +1376,7 @@ function DirectoryTableSection({
                   <td className="border-b border-[#edf1f5] px-3 py-2.5">
                     <button
                       type="button"
-                      onClick={() => onOpenStudent(r.id)}
+                      onClick={() => onOpenStudent(r.opp)}
                       className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
                     >
                       {r.id}
@@ -1411,7 +1431,7 @@ function DirectoryTableSection({
                     </div>
                   </td>
                   <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
-                    <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                    <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                       Ver ficha
                     </Button>
                   </td>
@@ -1447,7 +1467,7 @@ function DirectoryTableSection({
                 <div>
                   <button
                     type="button"
-                    onClick={() => onOpenStudent(r.id)}
+                    onClick={() => onOpenStudent(r.opp)}
                     className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
                   >
                     {r.id}
@@ -1476,7 +1496,7 @@ function DirectoryTableSection({
                   <span className="text-[#5f7286]">Bio:</span>
                   <StatusBadge value={bioVal} />
                 </span>
-                <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
                   Ver ficha
                 </Button>
               </div>

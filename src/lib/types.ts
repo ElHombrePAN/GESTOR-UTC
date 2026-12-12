@@ -10,6 +10,8 @@ export type CompareDiagnosis =
 
 export type AcademicStatus = 'Admitido' | 'Validado' | 'Pagado' | 'Baja';
 export type DocumentStatus = 'Completos' | 'Incompletos' | 'Faltantes';
+export type EnrollmentOrigin = 'NI' | 'RI' | 'Por verificar';
+export type PaymentStatus = 'Pagado' | 'Parcial' | 'Por verificar';
 export type PostventaStatus =
   | 'Ilocalizable'
   | 'No contactado'
@@ -27,6 +29,12 @@ export type ZoneName = 'Norte' | 'Oriente' | 'Centro';
 export interface EventAttendance {
   director: AttendanceValue;
   bio: AttendanceValue;
+}
+
+export interface EventAttendanceTimestamps {
+  director?: string;
+  bio?: string;
+  automation?: string;
 }
 
 export interface StudentRecord {
@@ -48,6 +56,21 @@ export interface StudentRecord {
   docStatus: DocumentStatus;
   termsAccepted: boolean;
   cutVersion: string | number;
+  // V0.8 360° & multi-brand / full-date traceability fields
+  brand?: string;
+  originId?: string;
+  enrollmentOrigin?: EnrollmentOrigin;
+  paidAt?: string;
+  validatedAt?: string;
+  admittedAt?: string;
+  paymentStatus?: PaymentStatus;
+  benefit?: string;
+  automationAtt?: Record<string, AttendanceValue>;
+  attTimestamps?: Record<string, EventAttendanceTimestamps>;
+  contactAt?: string;
+  initialPvStatus?: PostventaStatus;
+  pvUpdatedAt?: string;
+  advisorChangedAt?: string;
 }
 
 export type RoleId =
@@ -55,10 +78,12 @@ export type RoleId =
   | 'director'
   | 'operations'
   | 'supervisor'
+  | 'team_leader'
   | 'banner'
   | 'advisor';
 
 export type EditionMode = 'completo' | 'externo';
+export type DatasetMode = 'pilot' | 'scale90d';
 
 export type PageId =
   | 'board'
@@ -104,6 +129,7 @@ export interface AttendanceLog {
   date: string;
   user: string;
   id: string;
+  opp?: string;
   campus: string;
   event: string;
   source: 'director' | 'bio';
@@ -117,7 +143,7 @@ export interface AttendanceBatch {
   id: string;
   event: string;
   s: 'director' | 'bio';
-  changes: Array<{ id: string; old: AttendanceValue }>;
+  changes: Array<{ opp?: string; id: string; old: AttendanceValue }>;
   reversed: boolean;
 }
 
@@ -148,6 +174,7 @@ export interface TicketTransition {
 export interface Ticket {
   id: string;
   student: string;
+  opp?: string;
   campus: string;
   type: string;
   status: TicketStatus;
@@ -199,6 +226,11 @@ export interface CutRecord {
   changes: CutChange[];
   reversed: boolean;
   snapshot: CutSnapshot;
+  scope?: 'full' | 'partial';
+  chunkCount?: number;
+  payloadBytes?: number;
+  unmappedWarnings?: string[];
+  uploadId?: string;
 }
 
 export interface FieldChangeEntry {
@@ -212,12 +244,14 @@ export interface StudentNote {
   who: string;
   campus: string;
   text: string;
+  internal?: boolean;
 }
 
 export interface DemoUser {
   email: string;
   name?: string;
   campus: string;
+  role?: RoleId;
   active: boolean;
 }
 
@@ -241,12 +275,50 @@ export interface TeamTask {
   routingSource: string;
   state: TeamTaskState;
   revision: number;
+  deliveryConfirmed?: boolean;
+  deliveryMode?: 'remote' | 'local';
   history: TeamTaskEvent[];
 }
 
 export interface TeamAdvisor {
   name: string;
   source: string;
+  team?: string;
+  role?: 'advisor' | 'team_leader';
+  active?: boolean;
+}
+
+export interface TeamGroup {
+  id: string;
+  name: string;
+  leader: string;
+  brand?: string;
+}
+
+export interface CatalogItem {
+  id: string;
+  label: string;
+  aliases: string[];
+  active: boolean;
+  zone?: ZoneName;
+  brand?: string;
+}
+
+export interface CatalogStore {
+  brands: CatalogItem[];
+  periods: CatalogItem[];
+  programs: CatalogItem[];
+  levels: CatalogItem[];
+  turns: CatalogItem[];
+  events: CatalogItem[];
+}
+
+export interface CampusGoal {
+  campus: string;
+  period: string;
+  targetNi: number;
+  targetAdmittedPct: number;
+  targetAttendancePct: number;
 }
 
 export interface TicketFiltersState {
@@ -260,6 +332,21 @@ export interface TicketFiltersState {
   area: string;
   query: string;
   sort: 'newest' | 'oldest' | 'updated';
+}
+
+export interface MetricProvenance {
+  numerator: number;
+  denominator: number;
+  cutLabel: string;
+  sourceLabel: string;
+  scopeLabel?: string;
+}
+
+export interface StagedCutUpload {
+  uploadId: string;
+  totalChunks: number;
+  chunks: Record<number, Array<Partial<StudentRecord>>>;
+  scope: 'full' | 'partial';
 }
 
 export interface AppDataState {
@@ -282,4 +369,10 @@ export interface AppDataState {
   lastImport: string | null;
   teamTasks: Record<string, TeamTask>;
   teamUsers: Record<string, TeamAdvisor>;
+  // V0.8 additions
+  teams: TeamGroup[];
+  catalogs: CatalogStore;
+  goals: CampusGoal[];
+  datasetMode: DatasetMode;
+  stagedCuts?: Record<string, StagedCutUpload>;
 }

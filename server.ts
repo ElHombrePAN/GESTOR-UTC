@@ -62,7 +62,7 @@ async function createServer() {
       return;
     }
     const after = Number(req.query.after || 0);
-    const events = store.getEvents(room, after, 100);
+    const events = store.getEvents(room, after, 500);
     res.json(events);
   });
 

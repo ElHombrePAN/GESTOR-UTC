@@ -2,6 +2,7 @@ import type { RoomEventKind } from './roomStore.ts';
 import {
   ACADEMIC_STATUSES,
   ADVISORS,
+  CAMPUS_ALIASES,
   DIRECTOR_CAMPUS,
   formatDateMX,
   formatDayMX,
@@ -20,6 +21,9 @@ import type {
   AttendanceSource,
   AttendanceValue,
   CalendarRule,
+  CampusGoal,
+  CatalogItem,
+  CatalogStore,
   CompareDiagnosis,
   CutChange,
   CutRecord,
@@ -29,11 +33,15 @@ import type {
   EditionMode,
   FilterKey,
   Filters,
+  MetricProvenance,
   OfficialSource,
   PageId,
   PostventaStatus,
   RoleId,
+  StudentNote,
   StudentRecord,
+  TeamAdvisor,
+  TeamGroup,
   TeamTask,
   TeamTaskEvent,
   TeamTaskState,
@@ -188,7 +196,7 @@ export function formatRecompraLabel(flag: boolean): 'Verdadero' | 'Falso' {
   return flag ? 'Verdadero' : 'Falso';
 }
 
-function normalizeToken(value: unknown): string {
+export function normalizeToken(value: unknown): string {
   return String(value ?? '')
     .trim()
     .toLowerCase()
@@ -331,18 +339,219 @@ export function computeDocumentSummary(records: StudentRecord[]): DocumentSummar
   };
 }
 
-const ACTIONABLE_PV_STATUSES = new Set<PostventaStatus>([
+export const ACTIONABLE_PV_STATUSES = new Set<PostventaStatus>([
   'Ilocalizable',
   'En riesgo de baja',
   'No contactado',
   'Seguimiento pendiente',
 ]);
 
+export const CAMPUS_PRESENCE_PV_STATUSES = new Set<PostventaStatus>([
+  'Ilocalizable',
+  'En riesgo de baja',
+]);
+
+export interface CampusPresenceAlert {
+  record: StudentRecord;
+  pvStatus: PostventaStatus;
+  directorAtt: AttendanceValue;
+  bioAtt: AttendanceValue;
+  directorAt?: string;
+  bioAt?: string;
+  pvAt?: string;
+  hasOpenNotice: boolean;
+}
+
+export function hasCampusPresenceAlert(
+  r: StudentRecord,
+  ev: string,
+  pvDemoContact: Record<string, PostventaStatus>,
+): boolean {
+  if (r.absent || r.recompra) return false;
+  const pv = getPvStatus(r, pvDemoContact);
+  if (!CAMPUS_PRESENCE_PV_STATUSES.has(pv)) return false;
+  const cell = r.att[ev] || { director: 'Pendiente', bio: 'Pendiente' };
+  return cell.director === 'Sí' || cell.bio === 'Sí';
+}
+
+export function findCampusPresenceMatches(
+  records: StudentRecord[],
+  ev: string,
+  pvDemoContact: Record<string, PostventaStatus>,
+  teamTasks: Record<string, TeamTask> = {},
+): CampusPresenceAlert[] {
+  const alerts: CampusPresenceAlert[] = [];
+  for (const r of records) {
+    if (!hasCampusPresenceAlert(r, ev, pvDemoContact)) continue;
+    const cell = r.att[ev] || { director: 'Pendiente', bio: 'Pendiente' };
+    const ts = r.attTimestamps?.[ev];
+    const task = teamTasks[r.opp];
+    alerts.push({
+      record: r,
+      pvStatus: getPvStatus(r, pvDemoContact),
+      directorAtt: cell.director,
+      bioAtt: cell.bio,
+      directorAt: ts?.director,
+      bioAt: ts?.bio,
+      pvAt: r.pvUpdatedAt || r.paidAt,
+      hasOpenNotice: Boolean(task && task.state !== 'Resuelta'),
+    });
+  }
+  return alerts;
+}
+
+export function findPracticeCaseRecord(
+  records: StudentRecord[],
+  pvDemoContact: Record<string, PostventaStatus>,
+): StudentRecord | undefined {
+  return (
+    records.find(
+      (r) =>
+        !r.absent &&
+        !r.recompra &&
+        r.campus === DIRECTOR_CAMPUS &&
+        getPvStatus(r, pvDemoContact) === 'Ilocalizable',
+    ) ||
+    records.find(
+      (r) =>
+        !r.absent &&
+        !r.recompra &&
+        r.campus === DIRECTOR_CAMPUS &&
+        CAMPUS_PRESENCE_PV_STATUSES.has(getPvStatus(r, pvDemoContact)),
+    )
+  );
+}
+
+// Opportunity-first identity helpers (V0.8 item 2)
+export function findStudentByKey(
+  records: StudentRecord[],
+  oppOrId: string,
+): StudentRecord | undefined {
+  if (!oppOrId) return undefined;
+  return records.find((r) => r.opp === oppOrId) || records.find((r) => r.id === oppOrId);
+}
+
+export function findOpportunitiesByMatricula(
+  records: StudentRecord[],
+  matricula: string,
+  role: RoleId,
+): StudentRecord[] {
+  const scoped = getScopedRecords(records, role);
+  const norm = matricula.trim().toLowerCase();
+  if (!norm) return [];
+  return scoped.filter((r) => r.id.toLowerCase() === norm);
+}
+
+export interface BulkCaptureAnalysis {
+  ok: StudentRecord[];
+  already: StudentRecord[];
+  ambiguous: Array<{ token: string; matches: StudentRecord[] }>;
+  notFound: string[];
+  outOfWindow: StudentRecord[];
+  recompra: StudentRecord[];
+  inactive: StudentRecord[];
+  duplicates: number;
+}
+
+export function analyzeBulkMatriculas(
+  rawText: string,
+  scopedRecords: StudentRecord[],
+  calendarRules: CalendarRule[],
+  ev: string,
+  source: 'director' | 'bio',
+  role: RoleId,
+  value: 'Sí' | 'No' = 'Sí',
+): BulkCaptureAnalysis {
+  const tokens = rawText
+    .split(/[\r\n,;\t ]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const ok: StudentRecord[] = [];
+  const already: StudentRecord[] = [];
+  const ambiguous: Array<{ token: string; matches: StudentRecord[] }> = [];
+  const notFound: string[] = [];
+  const outOfWindow: StudentRecord[] = [];
+  const recompra: StudentRecord[] = [];
+  const inactive: StudentRecord[] = [];
+  let duplicates = 0;
+
+  const byOpp = new Map<string, StudentRecord>();
+  const byId = new Map<string, StudentRecord[]>();
+  for (const r of scopedRecords) {
+    byOpp.set(r.opp.toLowerCase(), r);
+    const key = r.id.toLowerCase();
+    const list = byId.get(key) || [];
+    list.push(r);
+    byId.set(key, list);
+  }
+
+  const classifySingle = (r: StudentRecord) => {
+    if (r.recompra) {
+      recompra.push(r);
+      return;
+    }
+    if (r.absent || r.status === 'Baja') {
+      inactive.push(r);
+      return;
+    }
+    if (!isEligibleForCapture(calendarRules, r, ev, role)) {
+      outOfWindow.push(r);
+      return;
+    }
+    const cur = r.att[ev]?.[source] || 'Pendiente';
+    if (cur === value) {
+      already.push(r);
+      return;
+    }
+    ok.push(r);
+  };
+
+  for (const rawTok of tokens) {
+    const norm = rawTok.toLowerCase();
+    if (seen.has(norm)) {
+      duplicates++;
+      continue;
+    }
+    seen.add(norm);
+
+    const exactOpp = byOpp.get(norm);
+    if (exactOpp) {
+      classifySingle(exactOpp);
+      continue;
+    }
+
+    const matches = byId.get(norm);
+    if (!matches || matches.length === 0) {
+      notFound.push(rawTok);
+      continue;
+    }
+
+    if (matches.length === 1) {
+      classifySingle(matches[0]);
+      continue;
+    }
+
+    // Multiple opportunities share this matrícula — check if >1 active NI opportunity exists
+    const activeNiMatches = matches.filter((m) => !m.recompra && !m.absent && m.status !== 'Baja');
+    if (activeNiMatches.length === 1) {
+      classifySingle(activeNiMatches[0]);
+    } else if (activeNiMatches.length > 1) {
+      ambiguous.push({ token: rawTok, matches: activeNiMatches });
+    } else {
+      // All matches are RI or inactive; still send to ambiguous if >1 so user reconciles explicitly
+      ambiguous.push({ token: rawTok, matches });
+    }
+  }
+
+  return { ok, already, ambiguous, notFound, outOfWindow, recompra, inactive, duplicates };
+}
+
 export function computeNavBadges(
-  state: Pick<AppDataState, 'records' | 'pvDemoContact' | 'teamTasks' | 'tickets'>,
+  state: Pick<AppDataState, 'records' | 'pvDemoContact' | 'teamTasks' | 'tickets' | 'teams' | 'teamUsers'>,
   role: RoleId,
   ev: string,
-  teamAdvisor = '',
+  teamActor = '',
 ): Partial<Record<PageId, number>> {
   const badges: Partial<Record<PageId, number>> = {};
   const activeNi = getScopedRecords(state.records, role).filter(
@@ -367,9 +576,15 @@ export function computeNavBadges(
       : scopedTickets.filter((t) => ticketResponsibility(t) === 'Banner').length;
   if (ticketNeedAction > 0) badges.tickets = ticketNeedAction;
 
+  const teamMembers =
+    role === 'team_leader' && teamActor
+      ? new Set(getTeamMembersForLeader(teamActor, state.teams, state.teamUsers).members)
+      : null;
+
   const openTasks = Object.values(state.teamTasks).filter((t) => {
     if (t.state === 'Resuelta') return false;
-    if (role === 'advisor' && teamAdvisor) return t.owner === teamAdvisor;
+    if (role === 'advisor' && teamActor) return t.owner === teamActor;
+    if (role === 'team_leader' && teamMembers) return Boolean(t.owner && teamMembers.has(t.owner));
     return true;
   }).length;
   if (openTasks > 0) badges.board = openTasks;
@@ -407,6 +622,7 @@ export function isPageAllowed(role: RoleId, page: PageId, edition: EditionMode =
   }
   if (role === 'operations') return page === 'home' || page === 'documents';
   if (role === 'advisor') return page === 'board';
+  if (role === 'team_leader') return ['board', 'productivity', 'risks'].includes(page);
   if (role === 'banner') return page === 'tickets';
   if (role === 'director') {
     return ['postventa', 'home', 'attendance', 'documents', 'students', 'tickets', 'history'].includes(page);
@@ -418,18 +634,96 @@ export function isPageAllowed(role: RoleId, page: PageId, edition: EditionMode =
 }
 
 export function defaultPageForRole(role: RoleId): PageId {
-  if (role === 'advisor') return 'board';
+  if (role === 'advisor' || role === 'team_leader') return 'board';
   if (role === 'banner') return 'tickets';
   return 'home';
 }
 
-export function actorName(role: RoleId, teamAdvisor = ''): string {
-  if (role === 'advisor') return teamAdvisor || 'Asesor Postventa';
+export function actorName(role: RoleId, teamActor = ''): string {
+  if (role === 'advisor') return teamActor || 'Asesor Postventa';
+  if (role === 'team_leader') return teamActor || 'Team Leader';
   if (role === 'director') return 'Director Ecatepec';
   if (role === 'banner') return 'Equipo Banner';
   if (role === 'supervisor') return 'Supervisor';
   if (role === 'operations') return 'Operaciones';
   return 'Administrador';
+}
+
+// Role privacy redaction helpers (V0.8 item 6)
+export function canSeeAdvisorIdentity(role: RoleId): boolean {
+  return role !== 'director' && role !== 'operations';
+}
+
+export function canSeeInternalNotes(role: RoleId): boolean {
+  return role !== 'director' && role !== 'operations';
+}
+
+export function redactStudentForRole(r: StudentRecord, role: RoleId): StudentRecord {
+  if (canSeeAdvisorIdentity(role)) return r;
+  return { ...r, advisor: '' };
+}
+
+export function filterVisibleTaskHistory(history: TeamTaskEvent[], role: RoleId): TeamTaskEvent[] {
+  if (canSeeInternalNotes(role)) return history;
+  return history
+    .filter((h) => !h.internal)
+    .map((h) => ({
+      ...h,
+      // Never leak individual advisor name to Director
+      actor: h.actor.startsWith('Director') ? h.actor : 'Postventa',
+    }));
+}
+
+export function filterVisibleNotes(notes: StudentNote[], role: RoleId): StudentNote[] {
+  if (canSeeInternalNotes(role)) return notes;
+  return notes.filter((n) => !n.internal);
+}
+
+// Team Leader helpers (V0.8 item 6)
+export function getTeamMembersForLeader(
+  leaderName: string,
+  teams: TeamGroup[],
+  teamUsers: Record<string, TeamAdvisor>,
+): { teamName: string; members: string[] } {
+  const leaderKey = userKey(leaderName);
+  const team =
+    teams.find((t) => userKey(t.leader) === leaderKey) ||
+    teams.find((t) => {
+      const u = Object.values(teamUsers).find((x) => userKey(x.name) === leaderKey);
+      return u?.team ? userKey(t.name) === userKey(u.team) : false;
+    });
+  if (!team) return { teamName: '', members: [] };
+  const members = Object.values(teamUsers)
+    .filter(
+      (u) =>
+        u.active !== false &&
+        u.role !== 'team_leader' &&
+        u.team &&
+        userKey(u.team) === userKey(team.name),
+    )
+    .map((u) => u.name)
+    .sort((a, b) => a.localeCompare(b, 'es'));
+  return { teamName: team.name, members };
+}
+
+export function canReassignTask(
+  role: RoleId,
+  actorLabel: string,
+  targetOwner: string,
+  teams: TeamGroup[],
+  teamUsers: Record<string, TeamAdvisor>,
+): boolean {
+  if (role === 'supervisor' || role === 'admin') {
+    if (!targetOwner) return true;
+    const match = Object.values(teamUsers).find((u) => userKey(u.name) === userKey(targetOwner));
+    return Boolean(match && match.active !== false);
+  }
+  if (role === 'team_leader') {
+    if (!targetOwner) return false;
+    const { members } = getTeamMembersForLeader(actorLabel, teams, teamUsers);
+    return members.some((m) => userKey(m) === userKey(targetOwner));
+  }
+  return false;
 }
 
 export function getScopedRecords(records: StudentRecord[], role: RoleId): StudentRecord[] {
@@ -550,20 +844,34 @@ export function userKey(value: string): string {
     .toLocaleLowerCase('es-MX');
 }
 
-export function getRoster(teamUsers: Record<string, { name: string; source: string }>): string[] {
+export function getRoster(
+  teamUsers: Record<string, TeamAdvisor>,
+  includeLeaders = false,
+): string[] {
   return Object.values(teamUsers)
+    .filter((u) => u.active !== false && (includeLeaders || u.role !== 'team_leader'))
+    .map((u) => u.name)
+    .sort((a, b) => a.localeCompare(b, 'es'));
+}
+
+export function getTeamLeaders(teamUsers: Record<string, TeamAdvisor>): string[] {
+  return Object.values(teamUsers)
+    .filter((u) => u.active !== false && u.role === 'team_leader')
     .map((u) => u.name)
     .sort((a, b) => a.localeCompare(b, 'es'));
 }
 
 export function advisorFor(
   value: string,
-  teamUsers: Record<string, { name: string; source: string }>,
+  teamUsers: Record<string, TeamAdvisor>,
 ): string {
   const key = userKey(value);
   if (!key) return '';
   const match = Object.values(teamUsers).find(
-    (u) => userKey(u.source) === key || userKey(u.name) === key,
+    (u) =>
+      u.active !== false &&
+      u.role !== 'team_leader' &&
+      (userKey(u.source) === key || userKey(u.name) === key),
   );
   return match?.name || '';
 }
@@ -772,6 +1080,7 @@ export function studentMatchesFilters(
   if (!matchesAtt) return false;
   const q = query.trim().toLowerCase();
   if (!q) return true;
+  // Never match r.advisor here (protects Director & Operations privacy in search)
   return [r.name, r.id, r.program, r.opp].some((field) =>
     field.toLowerCase().includes(q),
   );
@@ -863,6 +1172,7 @@ export function getFilteredTickets(
         const haystack = [
           t.id,
           t.student,
+          t.opp || '',
           t.type,
           t.campus,
           t.note,
@@ -894,16 +1204,32 @@ export function allowedTicketActions(role: RoleId, status: TicketStatus): string
   return list;
 }
 
-// Risk definitions
+// Risk definitions (V0.8: includes "Asistió y requiere seguimiento" + opp-keyed ticket match)
 export interface RiskDefinition {
   key: string;
   label: string;
   description: string;
   severity: 'red' | 'amber';
-  test: (r: StudentRecord, ctx: { ev: string; rules: CalendarRule[]; tickets: Ticket[] }) => boolean;
+  test: (
+    r: StudentRecord,
+    ctx: {
+      ev: string;
+      rules: CalendarRule[];
+      tickets: Ticket[];
+      pvDemoContact?: Record<string, PostventaStatus>;
+    },
+  ) => boolean;
 }
 
 export const RISK_DEFINITIONS: RiskDefinition[] = [
+  {
+    key: 'campus_presence',
+    label: 'Asistió y requiere seguimiento',
+    description: 'Asistencia positiva en campus con estatus Postventa Ilocalizable o En riesgo de baja',
+    severity: 'red',
+    test: (r, { ev, pvDemoContact }) =>
+      hasCampusPresenceAlert(r, ev, pvDemoContact || {}),
+  },
   {
     key: 'admitted',
     label: 'Admitidos sin asistencia',
@@ -918,13 +1244,15 @@ export const RISK_DEFINITIONS: RiskDefinition[] = [
   {
     key: 'ticket',
     label: 'Incidencias abiertas sin asistencia',
-    description: 'Alumno con ticket abierto y sin asistencia confirmada',
+    description: 'Oportunidad con ticket abierto y sin asistencia confirmada',
     severity: 'amber',
     test: (r, { ev, rules, tickets }) =>
       !r.absent &&
       isDue(rules, r, ev) &&
       getAttendanceVal(r, ev, 'consolidada') !== 'Sí' &&
-      tickets.some((t) => t.student === r.id && isPendingTicket(t)),
+      tickets.some(
+        (t) => (t.opp ? t.opp === r.opp : t.student === r.id) && isPendingTicket(t),
+      ),
   },
   {
     key: 'diff',
@@ -1003,6 +1331,66 @@ export function csvEncode(rows: Array<Array<string | number | boolean | null | u
     .join('\r\n');
 }
 
+// Catalog alias resolution (V0.8 item 7: handles MATU~ MATUTINO, periods 202742/202720, 21 campuses)
+export function resolveCatalogValue(
+  rawValue: string,
+  validLabels: readonly string[],
+  catalogItems?: CatalogItem[],
+  extraAliases?: Record<string, string>,
+): { value: string; matched: boolean; normalized: boolean } {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return { value: '', matched: false, normalized: false };
+
+  // 1. Direct match
+  if (validLabels.includes(trimmed)) {
+    return { value: trimmed, matched: true, normalized: false };
+  }
+
+  const norm = normalizeToken(trimmed);
+  const upper = trimmed.toUpperCase();
+
+  // 2. Case/accent-insensitive match against validLabels
+  for (const label of validLabels) {
+    if (normalizeToken(label) === norm) {
+      return { value: label, matched: true, normalized: label !== trimmed };
+    }
+  }
+
+  // 3. Extra aliases (e.g., CAMPUS_ALIASES)
+  if (extraAliases) {
+    for (const [alias, canonical] of Object.entries(extraAliases)) {
+      if (normalizeToken(alias) === norm || alias.toUpperCase() === upper) {
+        if (validLabels.includes(canonical)) {
+          return { value: canonical, matched: true, normalized: true };
+        }
+      }
+    }
+  }
+
+  // 4. Catalog aliases (including coded formats like "MATU~ MATUTINO")
+  if (catalogItems?.length) {
+    for (const item of catalogItems) {
+      if (normalizeToken(item.label) === norm) {
+        return { value: item.label, matched: true, normalized: item.label !== trimmed };
+      }
+      if (item.aliases.some((a) => normalizeToken(a) === norm)) {
+        return { value: item.label, matched: true, normalized: true };
+      }
+    }
+  }
+
+  // 5. Generic coded-prefix fallback "CODE~ LABEL"
+  if (trimmed.includes('~')) {
+    const afterTilde = trimmed.split('~').slice(1).join('~').trim();
+    if (afterTilde) {
+      const sub = resolveCatalogValue(afterTilde, validLabels, catalogItems, extraAliases);
+      if (sub.matched) return { value: sub.value, matched: true, normalized: true };
+    }
+  }
+
+  return { value: trimmed, matched: false, normalized: false };
+}
+
 export type CutIncomingRow = Record<ImportFieldKey, string> & {
   recompra: boolean;
   docStatus: DocumentStatus;
@@ -1018,6 +1406,9 @@ export interface CutDryRunResult {
   unchanged: number;
   niCount: number;
   recompraCount: number;
+  multiOppMatriculas: number;
+  normalizedCount: number;
+  unmappedValues: Array<{ field: string; value: string; count: number }>;
   errors: string[];
   full: boolean;
 }
@@ -1028,6 +1419,7 @@ export function validateCutData(
   records: StudentRecord[],
   campuses: Array<[string, ZoneName]>,
   full: boolean,
+  catalogs?: CatalogStore,
 ): CutDryRunResult {
   const recompraIdx = typeof mapping.recompra === 'number' ? mapping.recompra : -1;
   const docStatusIdx = typeof mapping.docStatus === 'number' ? mapping.docStatus : -1;
@@ -1048,24 +1440,46 @@ export function validateCutData(
       unchanged: 0,
       niCount: 0,
       recompraCount: 0,
+      multiOppMatriculas: 0,
+      normalizedCount: 0,
+      unmappedValues: [],
       errors: ['Mapea todas las columnas obligatorias sin duplicarlas.'],
       full,
     };
   }
 
-  const enumValues: Record<string, readonly string[]> = {
-    campus: campuses.map((c) => c[0]),
-    period: PERIODS,
-    status: ACADEMIC_STATUSES,
-    turn: TURNS,
-    level: LEVELS,
-    program: PROGRAMS,
-    month: MONTHS,
-  };
+  const periodLabels = catalogs?.periods.length
+    ? Array.from(new Set([...PERIODS, ...catalogs.periods.map((p) => p.label)]))
+    : PERIODS;
+  const turnLabels = catalogs?.turns.length
+    ? Array.from(new Set([...TURNS, ...catalogs.turns.map((t) => t.label)]))
+    : TURNS;
+  const levelLabels = catalogs?.levels.length
+    ? Array.from(new Set([...LEVELS, ...catalogs.levels.map((l) => l.label)]))
+    : LEVELS;
+  const programLabels = catalogs?.programs.length
+    ? Array.from(new Set([...PROGRAMS, ...catalogs.programs.map((p) => p.label)]))
+    : PROGRAMS;
+  const campusLabels = campuses.map((c) => c[0]);
 
   const existing = new Map(records.map((r) => [r.opp, r]));
   const seenOpps = new Set<string>();
-  const seenIds = new Set<string>();
+  const matriculaToOpps = new Map<string, Set<string>>();
+  for (const r of records) {
+    const s = matriculaToOpps.get(r.id) || new Set<string>();
+    s.add(r.opp);
+    matriculaToOpps.set(r.id, s);
+  }
+
+  const unmappedMap = new Map<string, { field: string; value: string; count: number }>();
+  const recordUnmapped = (field: string, value: string) => {
+    const key = `${field}|${value}`;
+    const prev = unmappedMap.get(key);
+    if (prev) prev.count++;
+    else unmappedMap.set(key, { field, value, count: 1 });
+  };
+
+  let normalizedCount = 0;
   const errors: string[] = [];
   const incoming: CutIncomingRow[] = [];
 
@@ -1076,6 +1490,78 @@ export function validateCutData(
     ) as Record<ImportFieldKey, string>;
     const old = existing.get(baseRec.opp);
     const err: string[] = [];
+
+    // Resolve catalog aliases (21 campuses, periods 202742/202720, coded turns like MATU~ MATUTINO)
+    const cRes = resolveCatalogValue(baseRec.campus, campusLabels, undefined, CAMPUS_ALIASES);
+    if (cRes.matched) {
+      baseRec.campus = cRes.value;
+      if (cRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('campus', baseRec.campus);
+      err.push(`campus "${baseRec.campus}" fuera de catálogo`);
+    }
+
+    const pRes = resolveCatalogValue(baseRec.period, periodLabels, catalogs?.periods);
+    if (pRes.matched) {
+      baseRec.period = pRes.value;
+      if (pRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('period', baseRec.period);
+      err.push(`periodo "${baseRec.period}" fuera de catálogo`);
+    }
+
+    const tRes = resolveCatalogValue(baseRec.turn, turnLabels, catalogs?.turns);
+    if (tRes.matched) {
+      baseRec.turn = tRes.value;
+      if (tRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('turn', baseRec.turn);
+      err.push(`turno "${baseRec.turn}" fuera de catálogo`);
+    }
+
+    const lRes = resolveCatalogValue(baseRec.level, levelLabels, catalogs?.levels);
+    if (lRes.matched) {
+      baseRec.level = lRes.value;
+      if (lRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('level', baseRec.level);
+      err.push(`nivel "${baseRec.level}" fuera de catálogo`);
+    }
+
+    const prRes = resolveCatalogValue(baseRec.program, programLabels, catalogs?.programs);
+    if (prRes.matched) {
+      baseRec.program = prRes.value;
+      if (prRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('program', baseRec.program);
+      err.push(`programa "${baseRec.program}" fuera de catálogo`);
+    }
+
+    const sRes = resolveCatalogValue(baseRec.status, ACADEMIC_STATUSES);
+    if (sRes.matched) {
+      baseRec.status = sRes.value;
+      if (sRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('status', baseRec.status);
+      err.push(`estatus "${baseRec.status}" fuera de catálogo`);
+    }
+
+    const mRes = resolveCatalogValue(baseRec.month, [
+      'Ene',
+      'Feb',
+      'Mar',
+      'Abr',
+      'May',
+      'Jun',
+      ...MONTHS,
+    ]);
+    if (mRes.matched) {
+      baseRec.month = mRes.value;
+      if (mRes.normalized) normalizedCount++;
+    } else {
+      recordUnmapped('month', baseRec.month);
+      err.push(`mes "${baseRec.month}" fuera de catálogo`);
+    }
 
     const rawRecompra = recompraIdx >= 0 ? String(row[recompraIdx] ?? '').trim() : '';
     if (recompraIdx >= 0 && !isValidRecompraInput(rawRecompra)) {
@@ -1101,7 +1587,7 @@ export function validateCutData(
 
     const rec: CutIncomingRow = { ...baseRec, recompra, docStatus, termsAccepted };
 
-    if (!/^[A-Za-z0-9]{18}$/.test(rec.opp)) err.push('oportunidad inválida');
+    if (!/^[A-Za-z0-9]{18}$/.test(rec.opp)) err.push('oportunidad inválida (requiere 18 caracteres)');
     if (
       !/^[A-Za-z0-9-]{1,35}$/.test(rec.id) ||
       !/^[-\p{L}\p{N} .]{1,100}$/u.test(rec.name)
@@ -1111,20 +1597,19 @@ export function validateCutData(
     if (rec.advisor && !/^[\p{L}\p{N} .’'_@-]{1,100}$/u.test(rec.advisor)) {
       err.push('asesor inválido');
     }
-    if (seenOpps.has(rec.opp) || seenIds.has(rec.id)) err.push('duplicado');
-    seenOpps.add(rec.opp);
-    seenIds.add(rec.id);
 
-    if (records.some((x) => x.id === rec.id && x.opp !== rec.opp)) {
-      err.push('matrícula asociada a otra oportunidad (revisión)');
+    // V0.8 item 2: duplicate OPP in the file IS an error, whereas 2 distinct OPPs sharing a matrícula IS ALLOWED!
+    if (seenOpps.has(rec.opp)) {
+      err.push('oportunidad duplicada en el archivo');
     }
+    seenOpps.add(rec.opp);
+
+    const oppSet = matriculaToOpps.get(rec.id) || new Set<string>();
+    oppSet.add(rec.opp);
+    matriculaToOpps.set(rec.id, oppSet);
+
     if (old && old.id !== rec.id) {
-      err.push('cambio de matrícula (revisión manual)');
-    }
-    for (const [k, validList] of Object.entries(enumValues)) {
-      if (!validList.includes(rec[k as ImportFieldKey])) {
-        err.push(`${k} fuera de catálogo`);
-      }
+      err.push('cambio de matrícula sobre oportunidad existente (revisión manual)');
     }
 
     if (err.length) {
@@ -1132,6 +1617,11 @@ export function validateCutData(
     } else {
       incoming.push(rec);
     }
+  }
+
+  let multiOppMatriculas = 0;
+  for (const opps of matriculaToOpps.values()) {
+    if (opps.size > 1) multiOppMatriculas++;
   }
 
   const missing = full
@@ -1163,6 +1653,9 @@ export function validateCutData(
     unchanged,
     niCount,
     recompraCount,
+    multiOppMatriculas,
+    normalizedCount,
+    unmappedValues: Array.from(unmappedMap.values()),
     errors,
     full,
   };
@@ -1176,12 +1669,17 @@ export function buildCutCommitPayload(
   const cutId = 'CORTE-' + (state.cutHistory.length + 1);
   const nowIso = new Date().toISOString();
   const changes: CutChange[] = [];
-  const nextRecords = state.records.map((r) => ({ ...r }));
+  const recordByOpp = new Map<string, StudentRecord>();
+  const nextRecords: StudentRecord[] = state.records.map((r) => {
+    const copy = { ...r };
+    recordByOpp.set(copy.opp, copy);
+    return copy;
+  });
   const campusZone = new Map(state.campuses);
   const touched = new Set<string>();
 
   for (const r of preview.incoming) {
-    const old = nextRecords.find((x) => x.opp === r.opp);
+    const old = recordByOpp.get(r.opp);
     const zone = campusZone.get(r.campus) ?? 'Norte';
     if (old) {
       if (
@@ -1214,13 +1712,18 @@ export function buildCutCommitPayload(
             cutVersion: old.cutVersion,
           },
         });
+        const advisorChanged = old.advisor !== r.advisor;
         Object.assign(old, r, {
           zone,
           absent: false,
           recompra: r.recompra,
+          enrollmentOrigin: r.recompra ? 'RI' : 'NI',
           docStatus: r.docStatus,
           termsAccepted: r.termsAccepted,
           cutVersion: cutId,
+          ...(advisorChanged ? { advisorChangedAt: nowIso } : {}),
+          ...(r.status === 'Validado' && !old.validatedAt ? { validatedAt: nowIso } : {}),
+          ...(r.status === 'Admitido' && !old.admittedAt ? { admittedAt: nowIso } : {}),
         });
         touched.add(r.opp);
       }
@@ -1228,23 +1731,32 @@ export function buildCutCommitPayload(
       const att = Object.fromEntries(
         state.events.map((e) => [e, { director: 'Pendiente' as const, bio: 'Pendiente' as const }]),
       );
-      nextRecords.push({
+      const created: StudentRecord = {
         ...(r as unknown as StudentRecord),
         zone,
         att,
         absent: false,
         recompra: r.recompra,
+        enrollmentOrigin: r.recompra ? 'RI' : 'NI',
+        brand: 'UTC Presencial',
         docStatus: r.docStatus,
         termsAccepted: r.termsAccepted,
         cutVersion: cutId,
-      });
+        paidAt: nowIso,
+        validatedAt: r.status === 'Validado' || r.status === 'Admitido' ? nowIso : undefined,
+        admittedAt: r.status === 'Admitido' ? nowIso : undefined,
+        paymentStatus: 'Pagado',
+        benefit: 'Sin beneficio',
+      };
+      nextRecords.push(created);
+      recordByOpp.set(created.opp, created);
       changes.push({ opp: r.opp, kind: 'Alta' });
       touched.add(r.opp);
     }
   }
 
   for (const miss of preview.missing) {
-    const target = nextRecords.find((x) => x.opp === miss.opp);
+    const target = recordByOpp.get(miss.opp);
     if (!target) continue;
     changes.push({
       opp: target.opp,
@@ -1256,7 +1768,6 @@ export function buildCutCommitPayload(
     touched.add(target.opp);
   }
 
-  // Operational snapshot tracks NI-only active base (never includes Recompra / RI)
   const activeAfter = nextRecords.filter((r) => !r.absent && !r.recompra);
   const snapshot: CutSnapshot = {
     base: activeAfter.length,
@@ -1286,12 +1797,16 @@ export function buildCutCommitPayload(
       docStatus: r.docStatus,
       termsAccepted: r.termsAccepted,
       cutVersion: r.cutVersion,
+      ...(r.paidAt ? { paidAt: r.paidAt } : {}),
+      ...(r.validatedAt ? { validatedAt: r.validatedAt } : {}),
+      ...(r.admittedAt ? { admittedAt: r.admittedAt } : {}),
     }));
 
   const cut: CutRecord = {
     id: cutId,
     date: nowIso,
-    type: 'Salesforce',
+    type: preview.full ? 'Salesforce · Completo' : 'Salesforce · Parcial',
+    scope: preview.full ? 'full' : 'partial',
     added: preview.added.length,
     changed: preview.changed.length,
     missing: preview.missing.length,
@@ -1312,13 +1827,15 @@ export function buildReverseCutPayload(
   let restored = 0;
   let skipped = 0;
   const rows: Array<Record<string, unknown>> = [];
+  const byOpp = new Map(state.records.map((r) => [r.opp, r]));
 
   for (const ch of cut.changes) {
-    const r = state.records.find((x) => x.opp === ch.opp);
+    const r = byOpp.get(ch.opp);
     if (!r || r.cutVersion !== cutId) {
       skipped++;
       continue;
     }
+    // Only revert Salesforce metadata fields; preserve attendance, notes, tickets, and Postventa tasks!
     const next =
       ch.kind === 'Alta'
         ? { ...r, absent: true, cutVersion: 'REV-' + cutId }
@@ -1352,6 +1869,8 @@ export function getFilterOptions(
   key: FilterKey,
   filters: Filters,
   campuses: Array<[string, ZoneName]>,
+  catalogs?: CatalogStore,
+  teamUsers?: Record<string, TeamAdvisor>,
 ): string[] {
   if (key === 'zone') return ['Norte', 'Oriente', 'Centro'];
   if (key === 'campus') {
@@ -1359,13 +1878,327 @@ export function getFilterOptions(
       .filter((c) => !filters.zone.length || filters.zone.includes(c[1]))
       .map((c) => c[0]);
   }
-  if (key === 'period') return PERIODS;
-  if (key === 'level') return LEVELS;
-  if (key === 'turn') return TURNS;
+  if (key === 'period') {
+    return catalogs?.periods.length
+      ? catalogs.periods.filter((p) => p.active).map((p) => p.label)
+      : PERIODS;
+  }
+  if (key === 'level') {
+    return catalogs?.levels.length
+      ? catalogs.levels.filter((l) => l.active).map((l) => l.label)
+      : LEVELS;
+  }
+  if (key === 'turn') {
+    return catalogs?.turns.length
+      ? catalogs.turns.filter((t) => t.active).map((t) => t.label)
+      : TURNS;
+  }
   if (key === 'status') return ACADEMIC_STATUSES;
-  if (key === 'program') return PROGRAMS;
-  if (key === 'advisor') return ADVISORS;
+  if (key === 'program') {
+    return catalogs?.programs.length
+      ? catalogs.programs.filter((p) => p.active).map((p) => p.label)
+      : PROGRAMS;
+  }
+  if (key === 'advisor') {
+    const roster = teamUsers ? getRoster(teamUsers) : [];
+    return Array.from(new Set([...ADVISORS, ...roster]));
+  }
   return [];
+}
+
+// Indicator Provenance, 90-Day Evolution, Targets/Projection & Supervisor Cohort Recovery Funnel (V0.8 item 8)
+export function buildMetricProvenance(
+  numerator: number,
+  denominator: number,
+  cutHistory: CutRecord[],
+  sourceLabel: string,
+  scopeLabel?: string,
+): MetricProvenance {
+  const activeCut = cutHistory.find((c) => !c.reversed);
+  return {
+    numerator,
+    denominator,
+    cutLabel: activeCut ? activeCut.id : 'Base inicial',
+    sourceLabel,
+    scopeLabel,
+  };
+}
+
+export interface DailyEvolutionPoint {
+  day: string;
+  label: string;
+  paid: number;
+  validated: number;
+  admitted: number;
+  cumulativeNi: number;
+}
+
+export interface TargetProjectionSummary {
+  currentNi: number;
+  targetNi: number;
+  gapToTarget: number;
+  dailyPace14d: number;
+  projectedEndOfCycle: number;
+  projectionMethod: string;
+  projectionWindowDays: number;
+  horizonDays: number;
+  deltaVsPreviousCut: number | null;
+  points: DailyEvolutionPoint[];
+}
+
+export function computeDailyEvolutionAndProjection(
+  records: StudentRecord[],
+  goals: CampusGoal[],
+  cutHistory: CutRecord[],
+  days = 90,
+  horizonDays = 14,
+  referenceDate: Date = new Date(),
+): TargetProjectionSummary {
+  const activeNi = records.filter((r) => !r.absent && !r.recompra);
+  const nowMs = referenceDate.getTime();
+  const buckets = new Map<string, { paid: number; validated: number; admitted: number }>();
+
+  for (let d = days - 1; d >= 0; d--) {
+    const isoDay = formatDayMX(new Date(nowMs - d * 86400000));
+    buckets.set(isoDay, { paid: 0, validated: 0, admitted: 0 });
+  }
+
+  for (const r of activeNi) {
+    if (r.paidAt) {
+      const k = formatDayMX(r.paidAt);
+      const b = buckets.get(k);
+      if (b) b.paid++;
+    }
+    if (r.validatedAt) {
+      const k = formatDayMX(r.validatedAt);
+      const b = buckets.get(k);
+      if (b) b.validated++;
+    }
+    if (r.admittedAt) {
+      const k = formatDayMX(r.admittedAt);
+      const b = buckets.get(k);
+      if (b) b.admitted++;
+    }
+  }
+
+  let running = 0;
+  const points: DailyEvolutionPoint[] = [];
+  for (const [day, b] of buckets.entries()) {
+    running += b.paid;
+    points.push({
+      day,
+      label: formatShortIsoDateMX(day),
+      paid: b.paid,
+      validated: b.validated,
+      admitted: b.admitted,
+      cumulativeNi: running,
+    });
+  }
+
+  const presentCampuses = new Set(activeNi.map((r) => r.campus));
+  const targetNi = goals
+    .filter((g) => presentCampuses.size === 0 || presentCampuses.has(g.campus))
+    .reduce((acc, g) => acc + g.targetNi, 0);
+
+  const windowDays = Math.min(14, points.length);
+  const recentWindow = points.slice(-windowDays);
+  const recentPaid = recentWindow.reduce((acc, p) => acc + p.paid, 0);
+  const dailyPace14d = windowDays ? Math.round((recentPaid / windowDays) * 10) / 10 : 0;
+  const projectedEndOfCycle = Math.round(activeNi.length + dailyPace14d * horizonDays);
+
+  const nonReversedCuts = cutHistory.filter((c) => !c.reversed);
+  const deltaVsPreviousCut =
+    nonReversedCuts.length >= 2
+      ? nonReversedCuts[0].snapshot.base - nonReversedCuts[1].snapshot.base
+      : nonReversedCuts.length === 1
+        ? nonReversedCuts[0].added - nonReversedCuts[0].missing
+        : null;
+
+  return {
+    currentNi: activeNi.length,
+    targetNi,
+    gapToTarget: Math.max(0, targetNi - activeNi.length),
+    dailyPace14d,
+    projectedEndOfCycle,
+    projectionMethod: `Promedio lineal móvil de los últimos ${windowDays} días proyectado a +${horizonDays} días`,
+    projectionWindowDays: windowDays,
+    horizonDays,
+    deltaVsPreviousCut,
+    points,
+  };
+}
+
+export interface CohortRecoveryStage {
+  key: 'started' | 'noticed' | 'contacted' | 'recovered';
+  label: string;
+  description: string;
+  records: StudentRecord[];
+  count: number;
+  rateFromStart: number;
+}
+
+export interface CohortRecoveryFunnel {
+  stages: CohortRecoveryStage[];
+  noticeOnlyCount: number;
+  confirmedRecoveryCount: number;
+  cohortDescription: string;
+}
+
+export function computeCohortRecoveryFunnel(
+  records: StudentRecord[],
+  teamTasks: Record<string, TeamTask>,
+  pvDemoContact: Record<string, PostventaStatus>,
+  ev: string,
+): CohortRecoveryFunnel {
+  const activeNi = records.filter((r) => !r.absent && !r.recompra);
+
+  // Stage 1: Same cohort of opportunities that started Ilocalizable
+  const started = activeNi.filter(
+    (r) =>
+      r.initialPvStatus === 'Ilocalizable' ||
+      getPvStatus(r, pvDemoContact) === 'Ilocalizable',
+  );
+
+  // Stage 2: Subset of Stage 1 that received an "Aviso desde campus"
+  const noticedPairs: Array<{ record: StudentRecord; noticeAt: string; task: TeamTask }> = [];
+  for (const r of started) {
+    const task = teamTasks[r.opp];
+    if (!task) continue;
+    const noticeEv = task.history.find((h) => h.kind === 'Aviso desde campus');
+    if (noticeEv) {
+      noticedPairs.push({ record: r, noticeAt: noticeEv.at, task });
+    }
+  }
+  const noticed = noticedPairs.map((p) => p.record);
+
+  // Stage 3: Subset of Stage 2 with confirmed Postventa contact STRICTLY AFTER campus notice
+  const contactedPairs = noticedPairs.filter(({ record, noticeAt, task }) => {
+    const noticeMs = new Date(noticeAt).getTime();
+    const hasContactDateAfter =
+      Boolean(record.contactAt) && new Date(record.contactAt!).getTime() > noticeMs;
+    const hasReplyAfter = task.history.some(
+      (h) =>
+        (h.kind === 'Respuesta a campus' || h.kind === 'Contacto confirmado') &&
+        new Date(h.at).getTime() > noticeMs,
+    );
+    return hasContactDateAfter || hasReplyAfter;
+  });
+  const contacted = contactedPairs.map((p) => p.record);
+
+  // Stage 4: Subset of Stage 3 that ended Admitido with positive attendance (director or bio)
+  const recovered = contactedPairs
+    .filter(({ record }) => {
+      if (record.status !== 'Admitido') return false;
+      const cell = record.att[ev];
+      if (cell && (cell.director === 'Sí' || cell.bio === 'Sí')) return true;
+      return Object.values(record.att).some((c) => c.director === 'Sí' || c.bio === 'Sí');
+    })
+    .map((p) => p.record);
+
+  const totalStart = started.length;
+  const stages: CohortRecoveryStage[] = [
+    {
+      key: 'started',
+      label: 'Iniciaron Ilocalizable',
+      description: 'Cohorte base de oportunidades NI que iniciaron en estatus Ilocalizable.',
+      records: started,
+      count: started.length,
+      rateFromStart: totalStart ? 100 : 0,
+    },
+    {
+      key: 'noticed',
+      label: 'Recibieron aviso de campus',
+      description: 'Oportunidades de la cohorte con folio de aviso enviado desde plantel (aún sin implicar recuperación).',
+      records: noticed,
+      count: noticed.length,
+      rateFromStart: rate1(noticed.length, totalStart),
+    },
+    {
+      key: 'contacted',
+      label: 'Contacto confirmado posterior',
+      description: 'Oportunidades con contacto o respuesta de Postventa fechada después del aviso de campus.',
+      records: contacted,
+      count: contacted.length,
+      rateFromStart: rate1(contacted.length, totalStart),
+    },
+    {
+      key: 'recovered',
+      label: 'Admitidos con asistencia',
+      description: 'Recuperación confirmada: misma cohorte que cerró Admitido y registró asistencia positiva.',
+      records: recovered,
+      count: recovered.length,
+      rateFromStart: rate1(recovered.length, totalStart),
+    },
+  ];
+
+  return {
+    stages,
+    noticeOnlyCount: Math.max(0, noticed.length - recovered.length),
+    confirmedRecoveryCount: recovered.length,
+    cohortDescription:
+      'Embudo sobre la misma cohorte de oportunidades NI con origen Ilocalizable y fechas trazables.',
+  };
+}
+
+function applyCutRowsToState(
+  state: AppDataState,
+  rows: Array<Partial<StudentRecord>>,
+  cut: CutRecord | null,
+  reverseId: string | null,
+): AppDataState {
+  const rowMap = new Map(rows.map((r) => [String(r.opp), r]));
+  const existingOpps = new Set(state.records.map((r) => r.opp));
+
+  const nextRecords = state.records.map((r) => {
+    const patch = rowMap.get(r.opp);
+    if (!patch) return r;
+    // Preserve attendance, timestamps, and operational history when applying Salesforce metadata patches
+    return {
+      ...r,
+      ...patch,
+      att: r.att,
+      automationAtt: r.automationAtt,
+      attTimestamps: r.attTimestamps,
+    } as StudentRecord;
+  });
+
+  for (const row of rows) {
+    if (row.opp && !existingOpps.has(row.opp)) {
+      const att = Object.fromEntries(
+        state.events.map((e) => [e, { director: 'Pendiente' as const, bio: 'Pendiente' as const }]),
+      );
+      nextRecords.push({
+        ...(row as StudentRecord),
+        brand: row.brand || 'UTC Presencial',
+        recompra: Boolean(row.recompra),
+        enrollmentOrigin: row.recompra ? 'RI' : 'NI',
+        docStatus: row.docStatus || 'Faltantes',
+        termsAccepted: Boolean(row.termsAccepted),
+        att,
+      });
+    }
+  }
+
+  let nextCutHistory = cut ? [cut, ...state.cutHistory] : state.cutHistory;
+  const nextFieldChanges = [...state.fieldChanges];
+  if (reverseId) {
+    nextCutHistory = nextCutHistory.map((c) =>
+      c.id === reverseId ? { ...c, reversed: true } : c,
+    );
+    nextFieldChanges.unshift({
+      date: new Date().toISOString(),
+      action: 'Reversión de corte',
+      detail: `${reverseId} revertido`,
+    });
+  }
+
+  return {
+    ...state,
+    records: nextRecords,
+    cutHistory: nextCutHistory,
+    lastImport: cut ? cut.date : state.lastImport,
+    fieldChanges: nextFieldChanges,
+  };
 }
 
 // Pure reducer applying a room event to AppDataState
@@ -1376,16 +2209,56 @@ export function applyRoomEvent(
   const { kind, body: b, rev } = event;
 
   if (kind === 'advisor') {
+    if (b.op === 'toggle') {
+      const key = userKey(String(b.name || ''));
+      const active = Boolean(b.active);
+      const prev = state.teamUsers[key];
+      if (!prev) return state;
+      const nextUsers = {
+        ...state.teamUsers,
+        [key]: { ...prev, active },
+      };
+      // If an advisor is deactivated, unassign their open tasks back to Supervisor queue
+      const nextTasks: Record<string, TeamTask> = {};
+      for (const [opp, task] of Object.entries(state.teamTasks)) {
+        if (!active && task.state !== 'Resuelta' && userKey(task.owner) === key) {
+          nextTasks[opp] = {
+            ...task,
+            owner: '',
+            revision: rev,
+            history: [
+              ...task.history,
+              {
+                kind: 'Reasignación por baja de asesor',
+                actor: 'Supervisor',
+                text: `${prev.name} dado de baja; caso devuelto a cola sin asignar.`,
+                internal: true,
+                at: String(b.at || new Date().toISOString()),
+              },
+            ],
+          };
+        } else {
+          nextTasks[opp] = task;
+        }
+      }
+      return { ...state, teamUsers: nextUsers, teamTasks: nextTasks };
+    }
+
     const name = String(b.name || '');
     const source = String(b.source || name);
+    const team = b.team ? String(b.team) : state.teams[0]?.name || 'Equipo Norte-Centro';
+    const role = b.role === 'team_leader' ? 'team_leader' : 'advisor';
+    const active = b.active !== false;
     const at = String(b.at || new Date().toISOString());
-    const nextUsers = {
+    const nextUsers: Record<string, TeamAdvisor> = {
       ...state.teamUsers,
-      [userKey(name)]: { name, source },
+      [userKey(name)]: { name, source, team, role, active },
     };
     const nextTasks: Record<string, TeamTask> = {};
     for (const [opp, task] of Object.entries(state.teamTasks)) {
       if (
+        active &&
+        role === 'advisor' &&
         task.state !== 'Resuelta' &&
         !task.owner &&
         task.routingSource &&
@@ -1413,6 +2286,85 @@ export function applyRoomEvent(
     return { ...state, teamUsers: nextUsers, teamTasks: nextTasks };
   }
 
+  if (kind === 'team') {
+    const id = String(b.id || '');
+    const name = String(b.name || '');
+    const leader = String(b.leader || '');
+    const brand = b.brand ? String(b.brand) : 'UTC Presencial';
+    const exists = state.teams.some((t) => t.id === id);
+    const nextTeams = exists
+      ? state.teams.map((t) => (t.id === id ? { id, name, leader, brand } : t))
+      : [...state.teams, { id, name, leader, brand }];
+    return { ...state, teams: nextTeams };
+  }
+
+  if (kind === 'catalog') {
+    if (b.op === 'upsertItem') {
+      const cat = b.category as keyof CatalogStore;
+      const item: CatalogItem = {
+        id: String(b.id),
+        label: String(b.label),
+        aliases: Array.isArray(b.aliases) ? b.aliases.map(String) : [],
+        active: b.active !== false,
+      };
+      const prevList = state.catalogs[cat] || [];
+      const exists = prevList.some((x) => x.id === item.id);
+      const nextList = exists
+        ? prevList.map((x) => (x.id === item.id ? item : x))
+        : [...prevList, item];
+      return {
+        ...state,
+        catalogs: { ...state.catalogs, [cat]: nextList },
+      };
+    }
+    if (b.op === 'upsertGoal') {
+      const goal: CampusGoal = {
+        campus: String(b.campus),
+        period: String(b.period || 'Todos'),
+        targetNi: Number(b.targetNi),
+        targetAdmittedPct: Number(b.targetAdmittedPct),
+        targetAttendancePct: Number(b.targetAttendancePct),
+      };
+      const exists = state.goals.some(
+        (g) => g.campus === goal.campus && g.period === goal.period,
+      );
+      const nextGoals = exists
+        ? state.goals.map((g) =>
+            g.campus === goal.campus && g.period === goal.period ? goal : g,
+          )
+        : [...state.goals, goal];
+      return { ...state, goals: nextGoals };
+    }
+    return state;
+  }
+
+  if (kind === 'scenario') {
+    if (b.op === 'resetPractice') {
+      const opp = String(b.opp || '');
+      const nextTasks = { ...state.teamTasks };
+      delete nextTasks[opp];
+      const nextRecords = state.records.map((r) =>
+        r.opp === opp
+          ? {
+              ...r,
+              att: {
+                ...r.att,
+                'Inicio de clases': { director: 'Pendiente' as const, bio: 'Sí' as const },
+              },
+            }
+          : r,
+      );
+      const nextPv = { ...state.pvDemoContact, [opp]: 'Ilocalizable' as PostventaStatus };
+      return {
+        ...state,
+        records: nextRecords,
+        teamTasks: nextTasks,
+        pvDemoContact: nextPv,
+      };
+    }
+    return state;
+  }
+
   if (kind === 'task') {
     const opp = String(b.opp || '');
     const fields = b.fields as Partial<TeamTask>;
@@ -1433,8 +2385,8 @@ export function applyRoomEvent(
           history: [],
         };
 
-    const rawOwner = fields.owner ?? base.owner;
-    const owner = advisorFor(rawOwner, state.teamUsers);
+    const rawOwner = fields.owner !== undefined ? fields.owner : base.owner;
+    const owner = rawOwner ? advisorFor(rawOwner, state.teamUsers) : '';
     const routingSource =
       fields.routingSource !== undefined
         ? fields.routingSource
@@ -1452,8 +2404,17 @@ export function applyRoomEvent(
       history: [...base.history, ...events],
     };
 
+    // If Postventa logged a public response / confirmed contact, update record.contactAt for cohort tracking
+    const contactEvent = events.find(
+      (e) => e.kind === 'Respuesta a campus' || e.kind === 'Contacto confirmado',
+    );
+    const nextRecords = contactEvent
+      ? state.records.map((r) => (r.opp === opp ? { ...r, contactAt: contactEvent.at } : r))
+      : state.records;
+
     return {
       ...state,
+      records: nextRecords,
       teamTasks: {
         ...state.teamTasks,
         [opp]: updated,
@@ -1466,22 +2427,35 @@ export function applyRoomEvent(
     const batch = (b.batch as AttendanceBatch | null) || null;
     const reverseId = b.reverse ? String(b.reverse) : null;
 
-    const logsById = new Map<string, AttendanceLog[]>();
+    // V0.8 item 2: Key by opp when present; fallback to id ONLY for legacy logs without opp
+    const logsByOpp = new Map<string, AttendanceLog[]>();
+    const legacyLogsById = new Map<string, AttendanceLog[]>();
     for (const l of incomingLogs) {
-      const arr = logsById.get(l.id) || [];
-      arr.push(l);
-      logsById.set(l.id, arr);
+      if (l.opp) {
+        const arr = logsByOpp.get(l.opp) || [];
+        arr.push(l);
+        logsByOpp.set(l.opp, arr);
+      } else {
+        const arr = legacyLogsById.get(l.id) || [];
+        arr.push(l);
+        legacyLogsById.set(l.id, arr);
+      }
     }
 
     const nextRecords = state.records.map((r) => {
-      const changes = logsById.get(r.id);
+      const changes = logsByOpp.get(r.opp) || legacyLogsById.get(r.id);
       if (!changes) return r;
       const nextAtt = { ...r.att };
+      const nextTs = { ...(r.attTimestamps || {}) };
       for (const l of changes) {
         const cur = nextAtt[l.event] || { director: 'Pendiente', bio: 'Pendiente' };
         nextAtt[l.event] = { ...cur, [l.source]: l.value };
+        nextTs[l.event] = {
+          ...(nextTs[l.event] || {}),
+          [l.source]: l.date,
+        };
       }
-      return { ...r, att: nextAtt };
+      return { ...r, att: nextAtt, attTimestamps: nextTs };
     });
 
     const nextLogs = [...[...incomingLogs].reverse(), ...state.logs];
@@ -1504,49 +2478,54 @@ export function applyRoomEvent(
     const rows = (b.rows as Array<Partial<StudentRecord>>) || [];
     const cut = (b.cut as CutRecord | null) || null;
     const reverseId = b.reverse ? String(b.reverse) : null;
-    const rowMap = new Map(rows.map((r) => [String(r.opp), r]));
-    const existingOpps = new Set(state.records.map((r) => r.opp));
+    return applyCutRowsToState(state, rows, cut, reverseId);
+  }
 
-    const nextRecords = state.records.map((r) => {
-      const patch = rowMap.get(r.opp);
-      return patch ? ({ ...r, ...patch } as StudentRecord) : r;
-    });
-
-    for (const row of rows) {
-      if (row.opp && !existingOpps.has(row.opp)) {
-        const att = Object.fromEntries(
-          state.events.map((e) => [e, { director: 'Pendiente' as const, bio: 'Pendiente' as const }]),
-        );
-        nextRecords.push({
-          ...(row as StudentRecord),
-          recompra: Boolean(row.recompra),
-          docStatus: row.docStatus || 'Faltantes',
-          termsAccepted: Boolean(row.termsAccepted),
-          att,
-        });
-      }
-    }
-
-    let nextCutHistory = cut ? [cut, ...state.cutHistory] : state.cutHistory;
-    const nextFieldChanges = [...state.fieldChanges];
-    if (reverseId) {
-      nextCutHistory = nextCutHistory.map((c) =>
-        c.id === reverseId ? { ...c, reversed: true } : c,
-      );
-      nextFieldChanges.unshift({
-        date: new Date().toISOString(),
-        action: 'Reversión de corte',
-        detail: `${reverseId} revertido`,
-      });
-    }
-
+  if (kind === 'cut_chunk') {
+    const uploadId = String(b.uploadId || '');
+    const chunkIndex = Number(b.chunkIndex);
+    const totalChunks = Number(b.totalChunks);
+    const scope = b.scope === 'full' ? 'full' : 'partial';
+    const rows = (b.rows as Array<Partial<StudentRecord>>) || [];
+    const prevStaged = state.stagedCuts?.[uploadId] || {
+      uploadId,
+      totalChunks,
+      chunks: {},
+      scope,
+    };
     return {
       ...state,
-      records: nextRecords,
-      cutHistory: nextCutHistory,
-      lastImport: cut ? cut.date : state.lastImport,
-      fieldChanges: nextFieldChanges,
+      stagedCuts: {
+        ...(state.stagedCuts || {}),
+        [uploadId]: {
+          ...prevStaged,
+          chunks: {
+            ...prevStaged.chunks,
+            [chunkIndex]: rows,
+          },
+        },
+      },
     };
+  }
+
+  if (kind === 'cut_commit') {
+    const uploadId = String(b.uploadId || '');
+    const totalChunks = Number(b.totalChunks);
+    const cut = (b.cut as CutRecord | null) || null;
+    const staged = state.stagedCuts?.[uploadId];
+    if (!staged) return state;
+
+    const mergedRows: Array<Partial<StudentRecord>> = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const part = staged.chunks[i];
+      if (!part) return state; // incomplete staging — do not activate partial version
+      mergedRows.push(...part);
+    }
+
+    const applied = applyCutRowsToState(state, mergedRows, cut, null);
+    const nextStaged = { ...(applied.stagedCuts || {}) };
+    delete nextStaged[uploadId];
+    return { ...applied, stagedCuts: nextStaged };
   }
 
   if (kind === 'ticket') {
@@ -1585,7 +2564,6 @@ export function applyRoomEvent(
         return {
           ...t,
           status: nextStatus,
-          // Fix V0.7 bug: Banner, Supervisor, and Admin replies all update latest ops feedback
           response: isOpsReply ? note : t.response,
           updatedAt,
           transitions,
@@ -1669,11 +2647,12 @@ export function applyRoomEvent(
 
   if (kind === 'note') {
     const opp = String(b.opp || '');
-    const entry = {
+    const entry: StudentNote = {
       date: String(b.date || new Date().toISOString()),
       who: String(b.who || ''),
       campus: String(b.campus || ''),
       text: String(b.text || ''),
+      internal: Boolean(b.internal),
     };
     const prev = state.notesByOpp[opp] || [];
     return {
@@ -1717,6 +2696,27 @@ export function applyRoomEvent(
         ...state,
         users: state.users.map((u) =>
           u.email === email ? { ...u, active } : u,
+        ),
+      };
+    }
+    if (b.op === 'pvStatus') {
+      const opp = String(b.opp || '');
+      const status = String(b.status || '') as PostventaStatus;
+      const at = String(b.at || new Date().toISOString());
+      return {
+        ...state,
+        pvDemoContact: { ...state.pvDemoContact, [opp]: status },
+        records: state.records.map((r) =>
+          r.opp === opp
+            ? {
+                ...r,
+                pvUpdatedAt: at,
+                contactAt:
+                  status === 'Contactado' || status === 'Validado' || status === 'Admitido'
+                    ? at
+                    : r.contactAt,
+              }
+            : r,
         ),
       };
     }

@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { isPageAllowed } from '../lib/domain.ts';
-import type { EditionMode, PageId, RoleId } from '../lib/types.ts';
+import type { DatasetMode, EditionMode, PageId, RoleId } from '../lib/types.ts';
 
 const NAV_META: Record<PageId, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
   board: { label: 'Tablero de Postventa', icon: Kanban },
@@ -46,6 +46,9 @@ function getNavGroups(role: RoleId): Array<{ title: string; keys: PageId[] }> {
   }
   if (role === 'advisor') {
     return [{ title: 'POSTVENTA', keys: ['board'] }];
+  }
+  if (role === 'team_leader') {
+    return [{ title: 'POSTVENTA · EQUIPO', keys: ['board', 'productivity', 'risks'] }];
   }
   if (role === 'banner') {
     return [{ title: 'ATENCIÓN', keys: ['tickets'] }];
@@ -74,7 +77,9 @@ export function Layout({
   role,
   teamAdvisor,
   roster,
+  teamLeaders = [],
   edition,
+  datasetMode = 'pilot',
   page,
   sidebarFolded,
   mobileMenuOpen,
@@ -84,6 +89,7 @@ export function Layout({
   onNavigate,
   onRoleChange,
   onEditionChange,
+  onDatasetModeChange,
   onToggleSidebar,
   onToggleMobileMenu,
   onShareRoom,
@@ -92,7 +98,9 @@ export function Layout({
   role: RoleId;
   teamAdvisor: string;
   roster: string[];
+  teamLeaders?: string[];
   edition: EditionMode;
+  datasetMode?: DatasetMode;
   page: PageId;
   sidebarFolded: boolean;
   mobileMenuOpen: boolean;
@@ -102,6 +110,7 @@ export function Layout({
   onNavigate: (p: PageId) => void;
   onRoleChange: (value: string) => void;
   onEditionChange: (mode: EditionMode) => void;
+  onDatasetModeChange?: (mode: DatasetMode) => void;
   onToggleSidebar: () => void;
   onToggleMobileMenu: (open: boolean) => void;
   onShareRoom: () => void;
@@ -117,19 +126,26 @@ export function Layout({
   }, [mobileMenuOpen, onToggleMobileMenu]);
 
   const groups = getNavGroups(role);
-  const roleSelectValue = role === 'advisor' ? `advisor:${teamAdvisor}` : role;
+  const roleSelectValue =
+    role === 'advisor'
+      ? `advisor:${teamAdvisor}`
+      : role === 'team_leader'
+        ? `team_leader:${teamAdvisor}`
+        : role;
   const avatarText =
     role === 'operations'
       ? 'OP'
       : role === 'advisor'
         ? 'AS'
-        : role === 'director'
-          ? 'DI'
-          : role === 'supervisor'
-            ? 'SU'
-            : role === 'banner'
-              ? 'BA'
-              : 'AD';
+        : role === 'team_leader'
+          ? 'TL'
+          : role === 'director'
+            ? 'DI'
+            : role === 'supervisor'
+              ? 'SU'
+              : role === 'banner'
+                ? 'BA'
+                : 'AD';
 
   const breadcrumbTitle =
     role === 'operations' && page === 'home'
@@ -373,6 +389,15 @@ export function Layout({
                     <option value="banner">Vista equipo Banner</option>
                     <option value="admin">Vista administrador</option>
                   </optgroup>
+                  {teamLeaders.length > 0 && (
+                    <optgroup label="Team Leaders de Postventa">
+                      {teamLeaders.map((name) => (
+                        <option key={name} value={`team_leader:${name}`}>
+                          Vista team leader · {name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {roster.length > 0 && (
                     <optgroup label="Asesores de Postventa">
                       {roster.map((name) => (
@@ -395,26 +420,58 @@ export function Layout({
           </div>
         </header>
 
-        {/* Demo notice + room link */}
+        {/* Demo notice + dataset switcher + room link */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d7e4f3] bg-[#edf4fc] px-3 py-2 text-[12px] text-[#385575] sm:px-6">
           <p className="m-0 leading-snug">
-            <strong>Demo operativa.</strong> Perfiles simulados con sala compartida por enlace. No introduzcas datos reales de alumnos ni archivos institucionales.
+            <strong>Demo operativa.</strong> Datos ficticios con trazabilidad por oportunidad. No introduzcas datos reales de alumnos ni archivos institucionales.
           </p>
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {edition === 'completo' && onDatasetModeChange && (
+              <div
+                role="group"
+                aria-label="Escenario de datos"
+                className="inline-flex max-w-full flex-wrap items-center rounded-[7px] border border-[#c7d7ea] bg-white p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onDatasetModeChange('pilot')}
+                  className={`rounded-[5px] px-2 py-0.5 font-semibold transition-colors ${
+                    datasetMode === 'pilot'
+                      ? 'bg-[#1764ce] text-white'
+                      : 'text-[#46586a] hover:text-[#13283d]'
+                  }`}
+                >
+                  Base piloto (21 campus)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDatasetModeChange('scale90d')}
+                  className={`rounded-[5px] px-2 py-0.5 font-semibold transition-colors ${
+                    datasetMode === 'scale90d'
+                      ? 'bg-[#1764ce] text-white'
+                      : 'text-[#46586a] hover:text-[#13283d]'
+                  }`}
+                >
+                  90 días · 15,000 reg.
+                </button>
+              </div>
+            )}
             <span
               role="status"
               className={`text-[11.5px] font-semibold ${
-                roomStatus === 'connected' || roomStatus === 'local'
+                roomStatus === 'connected'
                   ? 'text-[#12664a]'
-                  : roomStatus === 'offline'
-                    ? 'text-[#a82c3c]'
-                    : 'text-[#5f7286]'
+                  : roomStatus === 'local'
+                    ? 'text-[#355575]'
+                    : roomStatus === 'offline'
+                      ? 'text-[#a82c3c]'
+                      : 'text-[#5f7286]'
               }`}
             >
               {roomStatus === 'connected'
-                ? 'Sala sincronizada'
+                ? 'Sala sincronizada (multidispositivo)'
                 : roomStatus === 'local'
-                  ? 'Modo demo local'
+                  ? 'Guardado en este navegador'
                   : roomStatus === 'offline'
                     ? 'Sin conexión · reintentando'
                     : 'Conectando sala…'}
