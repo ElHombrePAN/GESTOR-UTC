@@ -6,6 +6,7 @@ import {
   CheckSquare,
   Clock,
   Copy,
+  FileCheck2,
   FileSpreadsheet,
   Headphones,
   Kanban,
@@ -27,6 +28,7 @@ const NAV_META: Record<PageId, { label: string; icon: React.ComponentType<{ clas
   postventa: { label: 'Avance postventa', icon: Headphones },
   home: { label: 'Inicio ejecutivo', icon: LayoutDashboard },
   attendance: { label: 'Control de asistencia', icon: CheckSquare },
+  documents: { label: 'Documentos y TyC', icon: FileCheck2 },
   sales: { label: 'Venta vs. asistencia', icon: BarChart3 },
   students: { label: 'Directorio NI / RI', icon: Users },
   tickets: { label: 'Tickets Banner', icon: TicketIcon },
@@ -40,7 +42,7 @@ const NAV_META: Record<PageId, { label: string; icon: React.ComponentType<{ clas
 
 function getNavGroups(role: RoleId): Array<{ title: string; keys: PageId[] }> {
   if (role === 'operations') {
-    return [{ title: 'OPERACIÓN', keys: ['home'] }];
+    return [{ title: 'OPERACIÓN', keys: ['home', 'documents'] }];
   }
   if (role === 'advisor') {
     return [{ title: 'POSTVENTA', keys: ['board'] }];
@@ -52,7 +54,7 @@ function getNavGroups(role: RoleId): Array<{ title: string; keys: PageId[] }> {
     return [
       {
         title: 'MI CAMPUS',
-        keys: ['home', 'attendance', 'postventa', 'students'],
+        keys: ['home', 'attendance', 'postventa', 'documents', 'students'],
       },
       { title: 'SOPORTE', keys: ['tickets', 'history'] },
     ];
@@ -61,7 +63,7 @@ function getNavGroups(role: RoleId): Array<{ title: string; keys: PageId[] }> {
     { title: 'CENTRO DE CONTROL', keys: ['home', 'board', 'risks'] },
     {
       title: 'OPERACIÓN',
-      keys: ['postventa', 'attendance', 'students', 'calendar', 'tickets'],
+      keys: ['postventa', 'attendance', 'documents', 'students', 'calendar', 'tickets'],
     },
     { title: 'ANÁLISIS', keys: ['sales', 'productivity'] },
     { title: 'ADMINISTRACIÓN', keys: ['imports', 'history', 'admin'] },
@@ -128,7 +130,7 @@ export function Layout({
               : 'AD';
 
   const breadcrumbTitle =
-    role === 'operations'
+    role === 'operations' && page === 'home'
       ? 'Operaciones'
       : role === 'director' && page === 'home'
         ? 'Mi campus'
@@ -172,7 +174,7 @@ export function Layout({
                 const Icon = meta.icon;
                 const active = page === key;
                 const displayLabel =
-                  role === 'operations'
+                  role === 'operations' && key === 'home'
                     ? 'Resumen por campus'
                     : role === 'director' && key === 'home'
                       ? 'Mi campus'

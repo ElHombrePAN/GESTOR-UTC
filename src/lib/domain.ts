@@ -25,6 +25,7 @@ import type {
   CutRecord,
   CutSnapshot,
   DemoUser,
+  DocumentStatus,
   EditionMode,
   FilterKey,
   Filters,
@@ -91,7 +92,7 @@ export const IMPORT_FIELDS = [
   'month',
 ] as const;
 
-export const OPTIONAL_IMPORT_FIELDS = ['recompra'] as const;
+export const OPTIONAL_IMPORT_FIELDS = ['recompra', 'docStatus', 'termsAccepted'] as const;
 
 export const ALL_IMPORT_FIELDS = [
   ...IMPORT_FIELDS,
@@ -99,6 +100,7 @@ export const ALL_IMPORT_FIELDS = [
 ] as const;
 
 export type ImportFieldKey = (typeof IMPORT_FIELDS)[number];
+export type OptionalImportFieldKey = (typeof OPTIONAL_IMPORT_FIELDS)[number];
 export type AllImportFieldKey = (typeof ALL_IMPORT_FIELDS)[number];
 
 export const IMPORT_LABELS: Record<AllImportFieldKey, string> = {
@@ -114,6 +116,8 @@ export const IMPORT_LABELS: Record<AllImportFieldKey, string> = {
   advisor: 'Asesor',
   month: 'Mes de venta',
   recompra: 'Recompra (Verdadero/Falso)',
+  docStatus: 'Estatus de documentos',
+  termsAccepted: 'Términos y condiciones',
 };
 
 export const IMPORT_ALIASES: Record<AllImportFieldKey, string[]> = {
@@ -128,7 +132,41 @@ export const IMPORT_ALIASES: Record<AllImportFieldKey, string[]> = {
   program: ['program', 'programa', 'programa 1: curso: nombre del curso'],
   advisor: ['advisor', 'asesor'],
   month: ['month', 'mes de venta'],
-  recompra: ['recompra', 'recompra (verdadero/falso)', 'ri', 'es recompra', 'recompra (ri)', 'alumno recompra'],
+  recompra: [
+    'recompra',
+    'recompra (verdadero/falso)',
+    'ri',
+    'es recompra',
+    'recompra (ri)',
+    'alumno recompra',
+  ],
+  docStatus: [
+    'docstatus',
+    'estatus de documentos',
+    'estatus documentos',
+    'documentos',
+    'estatus de expediente',
+    'estatus expediente',
+    'expediente',
+    'documentación',
+    'documentacion',
+    'estatus de documentos (completos/incompletos/faltantes)',
+  ],
+  termsAccepted: [
+    'termsaccepted',
+    'términos y condiciones',
+    'terminos y condiciones',
+    'tyc',
+    't&c',
+    'términos',
+    'terminos',
+    'aceptación tyc',
+    'aceptacion tyc',
+    'aceptó términos y condiciones',
+    'acepto terminos y condiciones',
+    'términos y condiciones (aceptado/pendiente)',
+    'terminos y condiciones (verdadero/falso)',
+  ],
 };
 
 const RECOMPRA_TRUE_TOKENS = new Set(['verdadero', 'true', 'si', 'sí', '1', 'ri', 'recompra', 'x']);
@@ -148,6 +186,149 @@ export function parseRecompraFlag(value: unknown): boolean {
 
 export function formatRecompraLabel(flag: boolean): 'Verdadero' | 'Falso' {
   return flag ? 'Verdadero' : 'Falso';
+}
+
+function normalizeToken(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+const DOC_COMPLETE_TOKENS = new Set([
+  'completo',
+  'completos',
+  'completa',
+  'completas',
+  'expediente completo',
+  'documentos completos',
+  'ok',
+]);
+const DOC_INCOMPLETE_TOKENS = new Set([
+  'incompleto',
+  'incompletos',
+  'incompleta',
+  'incompletas',
+  'parcial',
+  'parciales',
+  'expediente incompleto',
+  'documentos incompletos',
+]);
+const DOC_MISSING_TOKENS = new Set([
+  '',
+  'faltante',
+  'faltantes',
+  'sin documentos',
+  'sin expediente',
+  'pendiente',
+  'pendientes',
+  'ninguno',
+  'no entregado',
+  'no entregados',
+]);
+
+export function parseDocumentStatus(value: unknown): DocumentStatus | null {
+  const norm = normalizeToken(value);
+  if (DOC_COMPLETE_TOKENS.has(norm)) return 'Completos';
+  if (DOC_INCOMPLETE_TOKENS.has(norm)) return 'Incompletos';
+  if (DOC_MISSING_TOKENS.has(norm)) return 'Faltantes';
+  return null;
+}
+
+export function isValidDocumentStatusInput(value: unknown): boolean {
+  return parseDocumentStatus(value) !== null;
+}
+
+const TERMS_TRUE_TOKENS = new Set([
+  'verdadero',
+  'true',
+  'si',
+  '1',
+  'aceptado',
+  'aceptados',
+  'aceptada',
+  'aceptadas',
+  'firmado',
+  'firmados',
+  'firmada',
+  'firmadas',
+  'completo',
+  'completos',
+  'ok',
+  'x',
+]);
+const TERMS_FALSE_TOKENS = new Set([
+  '',
+  'falso',
+  'false',
+  'no',
+  '0',
+  'pendiente',
+  'pendientes',
+  'sin aceptar',
+  'no aceptado',
+  'no aceptada',
+  'faltante',
+  'faltantes',
+  'sin firmar',
+]);
+
+export function isValidTermsAcceptedInput(value: unknown): boolean {
+  if (typeof value === 'boolean') return true;
+  const norm = normalizeToken(value);
+  return TERMS_TRUE_TOKENS.has(norm) || TERMS_FALSE_TOKENS.has(norm);
+}
+
+export function parseTermsAccepted(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  const norm = normalizeToken(value);
+  return TERMS_TRUE_TOKENS.has(norm);
+}
+
+export function formatTermsAcceptedLabel(flag: boolean): 'Aceptado' | 'Pendiente' {
+  return flag ? 'Aceptado' : 'Pendiente';
+}
+
+export interface DocumentSummary {
+  total: number;
+  completos: number;
+  incompletos: number;
+  faltantes: number;
+  termsAccepted: number;
+  termsPending: number;
+  readyCount: number;
+  pendingActionCount: number;
+}
+
+export function computeDocumentSummary(records: StudentRecord[]): DocumentSummary {
+  let completos = 0;
+  let incompletos = 0;
+  let faltantes = 0;
+  let termsAccepted = 0;
+  let readyCount = 0;
+
+  for (const r of records) {
+    if (r.docStatus === 'Completos') completos++;
+    else if (r.docStatus === 'Incompletos') incompletos++;
+    else faltantes++;
+
+    if (r.termsAccepted) termsAccepted++;
+    if (r.docStatus === 'Completos' && r.termsAccepted) readyCount++;
+  }
+
+  const total = records.length;
+  return {
+    total,
+    completos,
+    incompletos,
+    faltantes,
+    termsAccepted,
+    termsPending: total - termsAccepted,
+    readyCount,
+    pendingActionCount: total - readyCount,
+  };
 }
 
 export const PV_COMBINED = 'Validados + admitidos';
@@ -172,17 +353,17 @@ export function officialSourceLabel(source: OfficialSource): string {
 
 export function isPageAllowed(role: RoleId, page: PageId, edition: EditionMode = 'completo'): boolean {
   if (edition === 'externo') {
-    if (role === 'operations') return page === 'home';
+    if (role === 'operations') return page === 'home' || page === 'documents';
     if (role === 'director') {
-      return ['postventa', 'home', 'attendance', 'students', 'tickets', 'history'].includes(page);
+      return ['postventa', 'home', 'attendance', 'documents', 'students', 'tickets', 'history'].includes(page);
     }
     return false;
   }
-  if (role === 'operations') return page === 'home';
+  if (role === 'operations') return page === 'home' || page === 'documents';
   if (role === 'advisor') return page === 'board';
   if (role === 'banner') return page === 'tickets';
   if (role === 'director') {
-    return ['postventa', 'home', 'attendance', 'students', 'tickets', 'history'].includes(page);
+    return ['postventa', 'home', 'attendance', 'documents', 'students', 'tickets', 'history'].includes(page);
   }
   if (role === 'supervisor') {
     return !['admin', 'imports'].includes(page);
@@ -776,7 +957,11 @@ export function csvEncode(rows: Array<Array<string | number | boolean | null | u
     .join('\r\n');
 }
 
-export type CutIncomingRow = Record<ImportFieldKey, string> & { recompra: boolean };
+export type CutIncomingRow = Record<ImportFieldKey, string> & {
+  recompra: boolean;
+  docStatus: DocumentStatus;
+  termsAccepted: boolean;
+};
 
 export interface CutDryRunResult {
   incoming: CutIncomingRow[];
@@ -793,14 +978,17 @@ export interface CutDryRunResult {
 
 export function validateCutData(
   cutRows: string[][],
-  mapping: Record<ImportFieldKey, number> & { recompra?: number },
+  mapping: Record<ImportFieldKey, number> & Partial<Record<OptionalImportFieldKey, number>>,
   records: StudentRecord[],
   campuses: Array<[string, ZoneName]>,
   full: boolean,
 ): CutDryRunResult {
   const recompraIdx = typeof mapping.recompra === 'number' ? mapping.recompra : -1;
+  const docStatusIdx = typeof mapping.docStatus === 'number' ? mapping.docStatus : -1;
+  const termsIdx = typeof mapping.termsAccepted === 'number' ? mapping.termsAccepted : -1;
   const requiredUsed = IMPORT_FIELDS.map((k) => mapping[k]).filter((i) => i >= 0);
-  const allUsed = recompraIdx >= 0 ? [...requiredUsed, recompraIdx] : requiredUsed;
+  const optionalUsed = [recompraIdx, docStatusIdx, termsIdx].filter((i) => i >= 0);
+  const allUsed = [...requiredUsed, ...optionalUsed];
   if (
     allUsed.length !== new Set(allUsed).size ||
     IMPORT_FIELDS.some((k) => mapping[k] < 0)
@@ -850,7 +1038,22 @@ export function validateCutData(
     const recompra =
       recompraIdx >= 0 ? parseRecompraFlag(rawRecompra) : Boolean(old?.recompra);
 
-    const rec: CutIncomingRow = { ...baseRec, recompra };
+    const rawDocStatus = docStatusIdx >= 0 ? String(row[docStatusIdx] ?? '').trim() : '';
+    const parsedDocStatus = docStatusIdx >= 0 ? parseDocumentStatus(rawDocStatus) : null;
+    if (docStatusIdx >= 0 && parsedDocStatus === null) {
+      err.push('estatus de documentos inválido (usar Completos, Incompletos o Faltantes)');
+    }
+    const docStatus: DocumentStatus =
+      docStatusIdx >= 0 ? (parsedDocStatus ?? 'Faltantes') : (old?.docStatus ?? 'Faltantes');
+
+    const rawTerms = termsIdx >= 0 ? String(row[termsIdx] ?? '').trim() : '';
+    if (termsIdx >= 0 && !isValidTermsAcceptedInput(rawTerms)) {
+      err.push('términos y condiciones inválidos (usar Aceptado/Pendiente o Verdadero/Falso)');
+    }
+    const termsAccepted =
+      termsIdx >= 0 ? parseTermsAccepted(rawTerms) : Boolean(old?.termsAccepted);
+
+    const rec: CutIncomingRow = { ...baseRec, recompra, docStatus, termsAccepted };
 
     if (!/^[A-Za-z0-9]{18}$/.test(rec.opp)) err.push('oportunidad inválida');
     if (
@@ -895,6 +1098,8 @@ export function validateCutData(
     return (
       old.absent ||
       old.recompra !== r.recompra ||
+      old.docStatus !== r.docStatus ||
+      old.termsAccepted !== r.termsAccepted ||
       IMPORT_FIELDS.some((k) => r[k] !== String(old[k]))
     );
   });
@@ -936,6 +1141,8 @@ export function buildCutCommitPayload(
       if (
         old.absent ||
         old.recompra !== r.recompra ||
+        old.docStatus !== r.docStatus ||
+        old.termsAccepted !== r.termsAccepted ||
         IMPORT_FIELDS.some((k) => String(old[k]) !== r[k])
       ) {
         changes.push({
@@ -956,10 +1163,19 @@ export function buildCutCommitPayload(
             zone: old.zone,
             absent: old.absent,
             recompra: old.recompra,
+            docStatus: old.docStatus,
+            termsAccepted: old.termsAccepted,
             cutVersion: old.cutVersion,
           },
         });
-        Object.assign(old, r, { zone, absent: false, recompra: r.recompra, cutVersion: cutId });
+        Object.assign(old, r, {
+          zone,
+          absent: false,
+          recompra: r.recompra,
+          docStatus: r.docStatus,
+          termsAccepted: r.termsAccepted,
+          cutVersion: cutId,
+        });
         touched.add(r.opp);
       }
     } else {
@@ -972,6 +1188,8 @@ export function buildCutCommitPayload(
         att,
         absent: false,
         recompra: r.recompra,
+        docStatus: r.docStatus,
+        termsAccepted: r.termsAccepted,
         cutVersion: cutId,
       });
       changes.push({ opp: r.opp, kind: 'Alta' });
@@ -1019,6 +1237,8 @@ export function buildCutCommitPayload(
       zone: r.zone,
       absent: r.absent,
       recompra: r.recompra,
+      docStatus: r.docStatus,
+      termsAccepted: r.termsAccepted,
       cutVersion: r.cutVersion,
     }));
 
@@ -1072,6 +1292,8 @@ export function buildReverseCutPayload(
       zone: next.zone,
       absent: next.absent,
       recompra: Boolean(next.recompra),
+      docStatus: next.docStatus || 'Faltantes',
+      termsAccepted: Boolean(next.termsAccepted),
       cutVersion: next.cutVersion,
     });
     restored++;
@@ -1252,6 +1474,8 @@ export function applyRoomEvent(
         nextRecords.push({
           ...(row as StudentRecord),
           recompra: Boolean(row.recompra),
+          docStatus: row.docStatus || 'Faltantes',
+          termsAccepted: Boolean(row.termsAccepted),
           att,
         });
       }

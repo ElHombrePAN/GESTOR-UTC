@@ -2,6 +2,7 @@ import type {
   AcademicStatus,
   AppDataState,
   CalendarRule,
+  DocumentStatus,
   EventAttendance,
   PostventaStatus,
   StudentRecord,
@@ -193,6 +194,8 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
         att,
         absent: false,
         recompra: false,
+        docStatus: 'Completos',
+        termsAccepted: true,
         cutVersion: 0,
       });
     }
@@ -231,11 +234,41 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
         att,
         absent: false,
         recompra: true,
+        docStatus: 'Completos',
+        termsAccepted: true,
         cutVersion: 0,
       });
     }
   }
   records.push(...riRecords);
+
+  // Deterministic document status & Terms/Conditions assignment (isolated PRNG preserves attendance/ticket seed)
+  let docSeed = 733;
+  const docRnd = () => {
+    docSeed = (docSeed * 16807) % 2147483647;
+    return docSeed / 2147483647;
+  };
+  for (const r of records) {
+    const dRoll = docRnd();
+    const tRoll = docRnd();
+    let docStatus: DocumentStatus;
+    let termsAccepted: boolean;
+    if (r.status === 'Admitido') {
+      docStatus = dRoll < 0.74 ? 'Completos' : dRoll < 0.93 ? 'Incompletos' : 'Faltantes';
+      termsAccepted = tRoll < 0.9;
+    } else if (r.status === 'Validado') {
+      docStatus = dRoll < 0.48 ? 'Completos' : dRoll < 0.85 ? 'Incompletos' : 'Faltantes';
+      termsAccepted = tRoll < 0.76;
+    } else if (r.status === 'Pagado') {
+      docStatus = dRoll < 0.16 ? 'Completos' : dRoll < 0.62 ? 'Incompletos' : 'Faltantes';
+      termsAccepted = tRoll < 0.52;
+    } else {
+      docStatus = dRoll < 0.22 ? 'Completos' : dRoll < 0.54 ? 'Incompletos' : 'Faltantes';
+      termsAccepted = tRoll < 0.44;
+    }
+    r.docStatus = docStatus;
+    r.termsAccepted = termsAccepted;
+  }
 
   // Postventa contact classification for non-academic-classified NI records (Pagado)
   const pvDemoContact: Record<string, PostventaStatus> = {};

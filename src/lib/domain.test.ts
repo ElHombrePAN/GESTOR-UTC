@@ -6,10 +6,12 @@ import {
   buildCutCommitPayload,
   buildReverseCutPayload,
   compareAttendance,
+  computeDocumentSummary,
   csvEncode,
   csvParse,
   EMPTY_FILTERS,
   formatRecompraLabel,
+  formatTermsAcceptedLabel,
   getAttendanceVal,
   getFilteredRecompraRecords,
   getFilteredRecords,
@@ -17,8 +19,12 @@ import {
   IMPORT_FIELDS,
   isEligibleForCapture,
   isPageAllowed,
+  isValidDocumentStatusInput,
   isValidRecompraInput,
+  isValidTermsAcceptedInput,
+  parseDocumentStatus,
   parseRecompraFlag,
+  parseTermsAccepted,
   scheduleFor,
   scheduleStatus,
   summarizeCampusEventWindow,
@@ -428,3 +434,106 @@ test('room store enforces optimistic concurrency (409), idempotency, and blocks 
   assert.equal(store.getEvents(room, 0).length, 2);
   assert.equal(store.getEvents(room, 1).length, 1);
 });
+
+test('Document status (Completos/Incompletos/Faltantes) and Terms & Conditions parse, summarize, import, and roll back cleanly', () => {
+  let state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+
+  // Parsing helpers accept common Spanish/English tokens and reject unknown strings
+  assert.equal(parseDocumentStatus('Completos'), 'Completos');
+  assert.equal(parseDocumentStatus('Expediente completo'), 'Completos');
+  assert.equal(parseDocumentStatus('incompleto'), 'Incompletos');
+  assert.equal(parseDocumentStatus('Faltantes'), 'Faltantes');
+  assert.equal(parseDocumentStatus('Sin documentos'), 'Faltantes');
+  assert.equal(parseDocumentStatus(''), 'Faltantes');
+  assert.equal(parseDocumentStatus('Otro estatus raro'), null);
+  assert.equal(isValidDocumentStatusInput('Incompletos'), true);
+  assert.equal(isValidDocumentStatusInput('Desconocido'), false);
+
+  assert.equal(parseTermsAccepted('Aceptado'), true);
+  assert.equal(parseTermsAccepted('Verdadero'), true);
+  assert.equal(parseTermsAccepted('Sí'), true);
+  assert.equal(parseTermsAccepted('Pendiente'), false);
+  assert.equal(parseTermsAccepted('Falso'), false);
+  assert.equal(parseTermsAccepted(''), false);
+  assert.equal(isValidTermsAcceptedInput('Aceptado'), true);
+  assert.equal(isValidTermsAcceptedInput('Quizás'), false);
+  assert.equal(formatTermsAcceptedLabel(true), 'Aceptado');
+  assert.equal(formatTermsAcceptedLabel(false), 'Pendiente');
+
+  // Role permissions allow 'documents' for director, operations, supervisor, admin (not banner/advisor)
+  assert.equal(isPageAllowed('director', 'documents', 'externo'), true);
+  assert.equal(isPageAllowed('operations', 'documents', 'externo'), true);
+  assert.equal(isPageAllowed('supervisor', 'documents', 'completo'), true);
+  assert.equal(isPageAllowed('admin', 'documents', 'completo'), true);
+  assert.equal(isPageAllowed('advisor', 'documents', 'completo'), false);
+  assert.equal(isPageAllowed('banner', 'documents', 'completo'), false);
+
+  // Summary counts add up cleanly on NI director scope
+  const dirNi = getFilteredRecords(state.records, 'director', EMPTY_FILTERS);
+  const summary = computeDocumentSummary(dirNi);
+  assert.equal(summary.total, 58);
+  assert.equal(summary.completos + summary.incompletos + summary.faltantes, 58);
+  assert.equal(summary.termsAccepted + summary.termsPending, 58);
+  assert.equal(summary.readyCount + summary.pendingActionCount, 58);
+  assert.ok(summary.completos > 0 && summary.incompletos > 0 && summary.faltantes > 0);
+  assert.ok(summary.termsAccepted > 0 && summary.termsPending > 0);
+
+  // CSV cut validates, updates, and safely rolls back docStatus + termsAccepted
+  const target = state.records[0];
+  const prevDoc = target.docStatus;
+  const prevTerms = target.termsAccepted;
+  const nextDoc = prevDoc === 'Completos' ? 'Faltantes' : 'Completos';
+  const nextTerms = !prevTerms;
+
+  const baseIdx = IMPORT_FIELDS.length;
+  const mapping = {
+    ...Object.fromEntries(IMPORT_FIELDS.map((k, idx) => [k, idx])),
+    docStatus: baseIdx,
+    termsAccepted: baseIdx + 1,
+  } as Record<(typeof IMPORT_FIELDS)[number], number> & {
+    docStatus: number;
+    termsAccepted: number;
+  };
+
+  // Invalid document status blocks import
+  const invalidPreview = validateCutData(
+    [[...IMPORT_FIELDS.map((k) => String(target[k])), 'Invalido123', 'Aceptado']],
+    mapping,
+    state.records,
+    state.campuses,
+    false,
+  );
+  assert.equal(invalidPreview.errors.length, 1);
+
+  // Valid update succeeds and rolls back cleanly
+  const validPreview = validateCutData(
+    [
+      [
+        ...IMPORT_FIELDS.map((k) => String(target[k])),
+        nextDoc,
+        nextTerms ? 'Aceptado' : 'Pendiente',
+      ],
+    ],
+    mapping,
+    state.records,
+    state.campuses,
+    false,
+  );
+  assert.equal(validPreview.errors.length, 0);
+  assert.equal(validPreview.changed.length, 1);
+  assert.equal(validPreview.changed[0].docStatus, nextDoc);
+  assert.equal(validPreview.changed[0].termsAccepted, nextTerms);
+
+  const payload = buildCutCommitPayload(validPreview, state, 'Inicio de clases');
+  state = applyRoomEvent(state, { rev: 1, kind: 'cut', body: payload });
+  const updated = state.records.find((r) => r.opp === target.opp)!;
+  assert.equal(updated.docStatus, nextDoc);
+  assert.equal(updated.termsAccepted, nextTerms);
+
+  const rollback = buildReverseCutPayload('CORTE-1', state)!;
+  state = applyRoomEvent(state, { rev: 2, kind: 'cut', body: rollback });
+  const restored = state.records.find((r) => r.opp === target.opp)!;
+  assert.equal(restored.docStatus, prevDoc);
+  assert.equal(restored.termsAccepted, prevTerms);
+});
+

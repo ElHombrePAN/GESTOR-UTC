@@ -26,6 +26,7 @@ import {
   EMPTY_FILTERS,
   EMPTY_TICKET_FILTERS,
   formatRecompraLabel,
+  formatTermsAcceptedLabel,
   getFilteredRecompraRecords,
   getFilteredRecords,
   getRoster,
@@ -74,6 +75,7 @@ import {
   AttendanceView,
   StudentsView,
 } from './views/AttendanceStudentsView.tsx';
+import { DocumentsView } from './views/DocumentsView.tsx';
 import {
   DirectorHomeView,
   ExecutiveHomeView,
@@ -858,6 +860,8 @@ export default function App() {
           'Zona',
           'Periodo',
           'Estatus',
+          'Estatus documentos',
+          'Términos y condiciones',
           'Evento',
           'Director',
           'Biométrico',
@@ -870,6 +874,8 @@ export default function App() {
           r.zone,
           r.period,
           r.status,
+          r.docStatus,
+          formatTermsAcceptedLabel(r.termsAccepted),
           ev,
           r.att[ev]?.director || 'Pendiente',
           r.att[ev]?.bio || 'Pendiente',
@@ -880,6 +886,42 @@ export default function App() {
       csvEncode,
     );
     showToast('CSV de demostración generado');
+  };
+
+  const exportDocumentsCsv = (list: StudentRecord[]) => {
+    downloadCsvFile(
+      [
+        [
+          'Matrícula',
+          'Alumno',
+          'Campus',
+          'Zona',
+          'Programa',
+          'Nivel',
+          'Turno',
+          'Periodo',
+          'Inscripción',
+          'Estatus documentos',
+          'Términos y condiciones',
+        ],
+        ...list.map((r) => [
+          r.id,
+          r.name,
+          r.campus,
+          r.zone,
+          r.program,
+          r.level,
+          r.turn,
+          r.period,
+          r.status,
+          r.docStatus,
+          formatTermsAcceptedLabel(r.termsAccepted),
+        ]),
+      ],
+      'UTC_documentos_TyC.csv',
+      csvEncode,
+    );
+    showToast('CSV de Documentos y TyC generado');
   };
 
   const exportTicketsCsv = (list: Ticket[]) => {
@@ -978,14 +1020,18 @@ export default function App() {
         ALL_IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]),
         ...samples.map((r) =>
           ALL_IMPORT_FIELDS.map((k) =>
-            k === 'recompra' ? formatRecompraLabel(r.recompra) : r[k],
+            k === 'recompra'
+              ? formatRecompraLabel(r.recompra)
+              : k === 'termsAccepted'
+                ? formatTermsAcceptedLabel(r.termsAccepted)
+                : r[k],
           ),
         ),
       ],
       'UTC_plantilla_demo.csv',
       csvEncode,
     );
-    showToast('Plantilla CSV descargada (incluye columna Recompra)');
+    showToast('Plantilla CSV descargada (incluye Documentos, TyC y Recompra)');
   };
 
   const activePage = isPageAllowed(role, page, edition)
@@ -1134,6 +1180,27 @@ export default function App() {
           onDrillCampus={(campus, attF) =>
             handleDrillStudents(attF, { campus: [campus] })
           }
+        />
+      )}
+
+      {activePage === 'documents' && (
+        <DocumentsView
+          role={role}
+          rows={filteredActiveRows}
+          filters={filters}
+          campuses={data.campuses}
+          teamTasks={data.teamTasks}
+          onFiltersChange={(f) => {
+            setFilters(f);
+            setPageIdx(0);
+          }}
+          onClearFilters={() => {
+            setFilters(EMPTY_FILTERS);
+            setPageIdx(0);
+          }}
+          onOpenStudent={(id) => setModal({ type: 'student', id })}
+          onOpenPvCase={role === 'director' ? (opp) => setModal({ type: 'pvCase', opp }) : undefined}
+          onExportCsv={exportDocumentsCsv}
         />
       )}
 

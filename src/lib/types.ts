@@ -9,6 +9,7 @@ export type CompareDiagnosis =
   | 'Pendiente';
 
 export type AcademicStatus = 'Admitido' | 'Validado' | 'Pagado' | 'Baja';
+export type DocumentStatus = 'Completos' | 'Incompletos' | 'Faltantes';
 export type PostventaStatus =
   | 'Ilocalizable'
   | 'No contactado'
@@ -44,6 +45,8 @@ export interface StudentRecord {
   att: Record<string, EventAttendance>;
   absent: boolean;
   recompra: boolean;
+  docStatus: DocumentStatus;
+  termsAccepted: boolean;
   cutVersion: string | number;
 }
 
@@ -62,6 +65,7 @@ export type PageId =
   | 'postventa'
   | 'home'
   | 'attendance'
+  | 'documents'
   | 'sales'
   | 'students'
   | 'tickets'

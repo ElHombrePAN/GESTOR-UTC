@@ -203,7 +203,7 @@ export function ImportsView({
             <Download className="h-4 w-4 text-[#13835c]" /> Descargar plantilla CSV
           </strong>
           <small className="mt-1 text-[12px] text-[#5f7286]">
-            Incluye columna Recompra (Verdadero/Falso)
+            Incluye Documentos, TyC y Recompra
           </small>
         </button>
       </div>

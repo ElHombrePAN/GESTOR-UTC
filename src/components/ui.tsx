@@ -8,14 +8,24 @@ export function StatusBadge({ value }: { value: string }) {
 
   let cls = 'bg-[#edf2f7] text-[#46586a]';
   if (
-    ['si', 'resuelta', 'activo', 'coincide', 'abierta', 'aplicada'].includes(normalized)
+    [
+      'si',
+      'resuelta',
+      'activo',
+      'coincide',
+      'abierta',
+      'aplicada',
+      'completos',
+      'aceptado',
+    ].includes(normalized)
   ) {
     cls = 'bg-[#e6f5ef] text-[#12664a]';
-  } else if (['no', 'rechazada', 'diferencia'].includes(normalized)) {
+  } else if (['no', 'rechazada', 'diferencia', 'faltantes'].includes(normalized)) {
     cls = 'bg-[#fcecef] text-[#a82c3c]';
   } else if (
     [
       'pendiente',
+      'incompletos',
       'en proceso',
       'en gestion',
       'falta biometrico',

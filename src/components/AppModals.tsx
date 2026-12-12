@@ -11,6 +11,7 @@ import {
   fmt,
   formatRecompraLabel,
   formatShortIsoDateMX,
+  formatTermsAcceptedLabel,
   getPvStatus,
   getRoster,
   getScopedRecords,
@@ -405,6 +406,11 @@ export function AppModals({
           <div>
             {r.program} · {r.level} · {r.turn}
             {role !== 'director' ? ` · ${r.advisor}` : ''}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#e0e8f1] pt-1.5">
+            <span>Documentos:</span> <StatusBadge value={r.docStatus} />
+            <span>· Términos y condiciones:</span>{' '}
+            <StatusBadge value={formatTermsAcceptedLabel(r.termsAccepted)} />
           </div>
         </div>
 
@@ -1601,7 +1607,9 @@ export function AppModals({
       const active = state.records.filter((r) => !r.absent).map((r) => ({ ...r }));
       if (active.length > 4) {
         active[0].status = active[0].status === 'Admitido' ? 'Validado' : 'Admitido';
+        active[0].docStatus = active[0].docStatus === 'Completos' ? 'Incompletos' : 'Completos';
         active[1].campus = active[1].campus === 'ECATEPEC' ? 'COACALCO' : 'ECATEPEC';
+        active[1].termsAccepted = !active[1].termsAccepted;
         active.pop();
       }
       let nextNum = state.records.length + 1;
@@ -1615,6 +1623,8 @@ export function AppModals({
         name: 'Alumno demo nuevo ' + nextNum,
         status: 'Pagado',
         recompra: false,
+        docStatus: 'Faltantes',
+        termsAccepted: false,
       });
       const riNum = nextNum + 1;
       active.push({
@@ -1624,13 +1634,19 @@ export function AppModals({
         name: 'Alumno demo RI nuevo ' + riNum,
         status: 'Admitido',
         recompra: true,
+        docStatus: 'Completos',
+        termsAccepted: true,
       });
       loadTable(
         [
           ALL_IMPORT_FIELDS.map((k) => IMPORT_LABELS[k]),
           ...active.map((r) =>
             ALL_IMPORT_FIELDS.map((k) =>
-              k === 'recompra' ? formatRecompraLabel(r.recompra) : String(r[k]),
+              k === 'recompra'
+                ? formatRecompraLabel(r.recompra)
+                : k === 'termsAccepted'
+                  ? formatTermsAcceptedLabel(r.termsAccepted)
+                  : String(r[k]),
             ),
           ),
         ],
@@ -1647,9 +1663,10 @@ export function AppModals({
         footer={<Button onClick={onClose}>Cerrar</Button>}
       >
         <NoticeBox className="mb-3">
-          Identificador: oportunidad de 18 caracteres. Si tu archivo incluye la columna{' '}
-          <b>recompra</b> (Verdadero / Falso), los registros en Verdadero se guardan como{' '}
-          <b>Recompra (RI)</b> solo informativos sin sumar en asistencia, admisión ni tickets.
+          Identificador: oportunidad de 18 caracteres. Las columnas opcionales{' '}
+          <b>Estatus de documentos</b> (Completos / Incompletos / Faltantes),{' '}
+          <b>Términos y condiciones</b> (Aceptado / Pendiente o Verdadero / Falso) y{' '}
+          <b>Recompra</b> se mapean automáticamente si vienen en tu archivo.
         </NoticeBox>
 
         <div className="mb-3">
@@ -1702,31 +1719,39 @@ export function AppModals({
               Mapeo de columnas · {fmt(cutRows.length)} filas
             </h3>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {ALL_IMPORT_FIELDS.map((k) => (
-                <label
-                  key={k}
-                  className="flex flex-col gap-1 text-[10.5px] font-bold uppercase tracking-wide text-[#5f7286]"
-                >
-                  {k === 'recompra' ? 'Recompra (opcional)' : IMPORT_LABELS[k]}
-                  <select
-                    value={cutMap[k]}
-                    onChange={(e) => {
-                      setCutMap({ ...cutMap, [k]: Number(e.target.value) });
-                      setCutPreview(null);
-                    }}
-                    className="rounded-[7px] border border-[#d8e1e9] bg-white px-2.5 py-1.5 text-[12.5px] font-normal text-[#13283d]"
+              {ALL_IMPORT_FIELDS.map((k) => {
+                const isOptional =
+                  k === 'recompra' || k === 'docStatus' || k === 'termsAccepted';
+                const emptyOptionLabel =
+                  k === 'recompra'
+                    ? 'No incluida (todos NI)'
+                    : k === 'docStatus' || k === 'termsAccepted'
+                      ? 'No incluida (conservar actual)'
+                      : 'No asignada';
+                return (
+                  <label
+                    key={k}
+                    className="flex flex-col gap-1 text-[10.5px] font-bold uppercase tracking-wide text-[#5f7286]"
                   >
-                    <option value={-1}>
-                      {k === 'recompra' ? 'No incluida (todos NI)' : 'No asignada'}
-                    </option>
-                    {cutHeaders.map((h, i) => (
-                      <option key={`${h}-${i}`} value={i}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
+                    {isOptional ? `${IMPORT_LABELS[k]} (opcional)` : IMPORT_LABELS[k]}
+                    <select
+                      value={cutMap[k]}
+                      onChange={(e) => {
+                        setCutMap({ ...cutMap, [k]: Number(e.target.value) });
+                        setCutPreview(null);
+                      }}
+                      className="rounded-[7px] border border-[#d8e1e9] bg-white px-2.5 py-1.5 text-[12.5px] font-normal text-[#13283d]"
+                    >
+                      <option value={-1}>{emptyOptionLabel}</option>
+                      {cutHeaders.map((h, i) => (
+                        <option key={`${h}-${i}`} value={i}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
             </div>
             <div className="mt-3">
               <Button
