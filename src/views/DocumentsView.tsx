@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -25,8 +25,8 @@ import type {
   ZoneName,
 } from '../lib/types.ts';
 
-type DocFilter = 'Todos' | DocumentStatus;
-type TermsFilter = 'Todos' | 'Aceptado' | 'Pendiente' | 'Al100' | 'Atencion';
+export type DocFilter = 'Todos' | DocumentStatus;
+export type TermsFilter = 'Todos' | 'Aceptado' | 'Pendiente' | 'Al100' | 'Atencion';
 
 export function DocumentsView({
   role,
@@ -34,6 +34,7 @@ export function DocumentsView({
   filters,
   campuses,
   teamTasks,
+  initialFilter,
   onFiltersChange,
   onClearFilters,
   onOpenStudent,
@@ -45,17 +46,26 @@ export function DocumentsView({
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
   teamTasks: Record<string, TeamTask>;
+  initialFilter?: { doc?: DocFilter; terms?: TermsFilter; nonce: number } | null;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
   onOpenStudent: (studentId: string) => void;
   onOpenPvCase?: (opp: string) => void;
   onExportCsv: (filteredRows: StudentRecord[]) => void;
 }) {
-  const [docFilter, setDocFilter] = useState<DocFilter>('Todos');
-  const [termsFilter, setTermsFilter] = useState<TermsFilter>('Todos');
+  const [docFilter, setDocFilter] = useState<DocFilter>(initialFilter?.doc || 'Todos');
+  const [termsFilter, setTermsFilter] = useState<TermsFilter>(initialFilter?.terms || 'Todos');
   const [query, setQuery] = useState('');
   const [pageIdx, setPageIdx] = useState(0);
   const [groupSort, setGroupSort] = useState<'pending' | 'ready' | 'name'>('pending');
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setDocFilter(initialFilter.doc || 'Todos');
+    setTermsFilter(initialFilter.terms || 'Todos');
+    setQuery('');
+    setPageIdx(0);
+  }, [initialFilter?.nonce]);
 
   const summary = useMemo(() => computeDocumentSummary(rows), [rows]);
 

@@ -80,6 +80,7 @@ export function Layout({
   mobileMenuOpen,
   roomStatus,
   toastMessage,
+  navBadges = {},
   onNavigate,
   onRoleChange,
   onEditionChange,
@@ -97,6 +98,7 @@ export function Layout({
   mobileMenuOpen: boolean;
   roomStatus: 'connecting' | 'connected' | 'local' | 'offline';
   toastMessage: string;
+  navBadges?: Partial<Record<PageId, number>>;
   onNavigate: (p: PageId) => void;
   onRoleChange: (value: string) => void;
   onEditionChange: (mode: EditionMode) => void;
@@ -179,6 +181,7 @@ export function Layout({
                     : role === 'director' && key === 'home'
                       ? 'Mi campus'
                       : meta.label;
+                const badgeCount = navBadges[key] ?? 0;
                 return (
                   <button
                     key={key}
@@ -194,7 +197,18 @@ export function Layout({
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{displayLabel}</span>
+                    <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`shrink-0 rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-bold tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/10 text-[#c9daee]'
+                        }`}
+                      >
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}

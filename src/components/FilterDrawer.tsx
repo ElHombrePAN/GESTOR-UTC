@@ -71,18 +71,28 @@ export function FilterDrawer({
 
   return (
     <div className="mb-4">
-      <div className="overflow-hidden rounded-[12px] border border-[#e2e9f0] bg-white shadow-[0_2px_10px_rgba(19,40,61,0.04)]">
+      <div
+        className={`overflow-hidden rounded-[12px] border shadow-[0_2px_10px_rgba(19,40,61,0.04)] transition-colors ${
+          activeEntries.length > 0
+            ? 'border-[#b5d0f2] bg-[#f8fbff]'
+            : 'border-[#e2e9f0] bg-white'
+        }`}
+      >
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
-          className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-[#f8fbff]"
+          className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-[#f2f7fe]"
         >
           <span>
             <strong className="block text-[13.5px] font-bold text-[#13283d]">
               {title}
             </strong>
-            <small className="block text-[12px] text-[#5f7286]">
+            <small
+              className={`block text-[12px] ${
+                activeEntries.length > 0 ? 'font-semibold text-[#1055b7]' : 'text-[#5f7286]'
+              }`}
+            >
               {context}
               {statusText}
             </small>
@@ -100,8 +110,37 @@ export function FilterDrawer({
           </span>
         </button>
 
+        {activeEntries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-[#dbe7f6] bg-[#eef5fe]/60 px-4 py-2">
+            <span className="mr-1 text-[11.5px] font-semibold text-[#355575]">
+              Mostrando solo:
+            </span>
+            {activeEntries.map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => clearSingle(k)}
+                aria-label={`Quitar filtro ${FILTER_LABELS[k]}`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-[#9ec2ef] bg-white px-2 py-0.5 text-[12px] font-semibold text-[#1055b7] hover:bg-[#e5f0ff]"
+              >
+                <span className="truncate">
+                  {FILTER_LABELS[k]}: {filters[k].join(', ')}
+                </span>
+                <X className="h-3 w-3 shrink-0" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onClearAll}
+              className="ml-auto text-[12px] font-semibold text-[#1764ce] hover:underline"
+            >
+              Quitar todos
+            </button>
+          </div>
+        )}
+
         {open && (
-          <div className="grid grid-cols-2 gap-2.5 border-t border-[#e2e9f0] p-4 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2.5 border-t border-[#e2e9f0] bg-white p-4 sm:grid-cols-3 lg:grid-cols-6">
             {role === 'director' && (
               <div className="flex min-w-0 flex-col gap-1">
                 <label className="text-[10px] font-bold tracking-[0.04em] uppercase text-[#5f7286]">
@@ -144,28 +183,6 @@ export function FilterDrawer({
           </div>
         )}
       </div>
-
-      {activeEntries.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          {activeEntries.map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => clearSingle(k)}
-              aria-label={`Quitar filtro ${FILTER_LABELS[k]}`}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#8db9f0] bg-[#eaf2ff] px-2.5 py-1 text-[12px] font-semibold text-[#1055b7] hover:bg-[#dceafe]"
-            >
-              <span className="truncate">
-                {FILTER_LABELS[k]}: {filters[k].join(', ')}
-              </span>
-              <X className="h-3.5 w-3.5 shrink-0" />
-            </button>
-          ))}
-          <Button size="sm" onClick={onClearAll}>
-            Limpiar filtros
-          </Button>
-        </div>
-      )}
 
       <Modal
         open={activeKey !== null}

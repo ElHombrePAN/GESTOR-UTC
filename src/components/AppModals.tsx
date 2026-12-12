@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CalendarDays, Check, Download, RefreshCw, Repeat, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarDays,
+  Check,
+  Download,
+  MessageSquare,
+  RefreshCw,
+  Repeat,
+  Send,
+  X,
+} from 'lucide-react';
 import {
   advisorFor,
   ALL_IMPORT_FIELDS,
@@ -367,6 +377,7 @@ export function AppModals({
     const linkedTickets = state.tickets.filter(
       (t) => t.student === r.id && (role !== 'director' || t.campus === r.campus),
     );
+    const linkedTask = state.teamTasks[r.opp];
     const notes = (state.notesByOpp[r.opp] || []).filter(
       (n) => role !== 'director' || n.campus === r.campus,
     );
@@ -382,6 +393,19 @@ export function AppModals({
         onClose={onClose}
         footer={
           <>
+            {role === 'director' && !r.absent && (
+              <Button onClick={() => onOpenModal({ type: 'pvCase', opp: r.opp })}>
+                {linkedTask ? (
+                  <>
+                    <MessageSquare className="h-3.5 w-3.5" /> Ver aviso {linkedTask.folio}
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" /> Avisar a Postventa
+                  </>
+                )}
+              </Button>
+            )}
             {role !== 'banner' && (
               <Button onClick={() => onOpenModal({ type: 'newTicket', studentId: r.id })}>
                 Levantar incidencia
@@ -398,6 +422,11 @@ export function AppModals({
             <b className="font-mono text-[#13283d]">{r.id}</b> · {r.campus} · Inscripción:{' '}
             <StatusBadge value={r.status} /> · Postventa:{' '}
             <b className="text-[#13283d]">{getPvStatus(r, state.pvDemoContact)}</b>
+            {linkedTask && (
+              <span className="font-mono text-[11.5px] font-semibold text-[#1764ce]">
+                · {linkedTask.folio} ({linkedTask.state})
+              </span>
+            )}
             {r.absent && <StatusBadge value="Ausente del corte" />}
           </div>
           <div className="mt-1">

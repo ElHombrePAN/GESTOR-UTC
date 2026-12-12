@@ -13,6 +13,8 @@ import {
 import {
   compareAttendance,
   fmt,
+  formatTermsAcceptedLabel,
+  getPvStatus,
   isEligibleForCapture,
   rate1,
   scheduleStatus,
@@ -25,9 +27,12 @@ import type {
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  DocumentStatus,
   Filters,
+  PostventaStatus,
   RoleId,
   StudentRecord,
+  TeamTask,
   ZoneName,
 } from '../lib/types.ts';
 import { CampusRankingTable, SourceMetricStrip } from './HomeViews.tsx';
@@ -1090,6 +1095,427 @@ export function RecompraTableSection({
   );
 }
 
+type DirectoryDocFilter = 'Todos' | DocumentStatus | 'TyC pendiente' | 'Al100';
+
+function DirectoryTableSection({
+  rows,
+  recompraRows,
+  ev,
+  source,
+  role,
+  pvDemoContact,
+  teamTasks,
+  attFilter,
+  query,
+  pageIdx,
+  onQueryChange,
+  onAttFilterChange,
+  onPageChange,
+  onOpenStudent,
+}: {
+  rows: StudentRecord[];
+  recompraRows: StudentRecord[];
+  ev: string;
+  source: AttendanceSource;
+  role: RoleId;
+  pvDemoContact: Record<string, PostventaStatus>;
+  teamTasks: Record<string, TeamTask>;
+  attFilter: AttendanceQuickFilter;
+  query: string;
+  pageIdx: number;
+  onQueryChange: (q: string) => void;
+  onAttFilterChange: (f: AttendanceQuickFilter) => void;
+  onPageChange: (p: number) => void;
+  onOpenStudent: (studentId: string) => void;
+}) {
+  const [statusFilter, setStatusFilter] = useState<string>('Todos');
+  const [docFilter, setDocFilter] = useState<DirectoryDocFilter>('Todos');
+
+  const qNorm = query.trim().toLowerCase();
+  const recompraHits = qNorm
+    ? recompraRows.filter((r) =>
+        [r.name, r.id, r.program, r.opp].some((f) => f.toLowerCase().includes(qNorm)),
+      )
+    : [];
+
+  const matched = rows.filter((r) => {
+    if (!studentMatchesFilters(r, ev, source, attFilter, query)) return false;
+    if (statusFilter === 'V+A' && r.status !== 'Validado' && r.status !== 'Admitido') {
+      return false;
+    }
+    if (statusFilter !== 'Todos' && statusFilter !== 'V+A' && r.status !== statusFilter) {
+      return false;
+    }
+    if (docFilter === 'TyC pendiente' && r.termsAccepted) return false;
+    if (docFilter === 'Al100' && !(r.docStatus === 'Completos' && r.termsAccepted)) {
+      return false;
+    }
+    if (
+      (docFilter === 'Completos' || docFilter === 'Incompletos' || docFilter === 'Faltantes') &&
+      r.docStatus !== docFilter
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(matched.length / 12));
+  const safePage = Math.min(pageIdx, totalPages - 1);
+  const pageSlice = matched.slice(safePage * 12, safePage * 12 + 12);
+  const hasActiveFilter = Boolean(
+    qNorm || attFilter !== 'Todos' || statusFilter !== 'Todos' || docFilter !== 'Todos',
+  );
+
+  return (
+    <div>
+      {/* Clean single-row 360° directory toolbar */}
+      <div className="mb-3.5 flex flex-col gap-2 rounded-[10px] border border-[#e6edf4] bg-[#f8fafd] p-2.5 xl:flex-row xl:items-center">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => {
+              onQueryChange(e.target.value);
+              onPageChange(0);
+            }}
+            placeholder="Buscar por matrícula, nombre, programa o turno…"
+            aria-label="Buscar en directorio 360 de alumnos"
+            className="w-full rounded-[8px] border border-[#d8e1e9] bg-white py-1.5 pr-8 pl-9 text-[13px] text-[#13283d] placeholder:text-[#7a8fa6]"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                onQueryChange('');
+                onPageChange(0);
+              }}
+              aria-label="Limpiar búsqueda"
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filtrar por inscripción"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              onPageChange(0);
+            }}
+            className={`rounded-[8px] border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              statusFilter !== 'Todos'
+                ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                : 'border-[#d8e1e9] bg-white text-[#314458]'
+            }`}
+          >
+            <option value="Todos">Inscripción: Todas</option>
+            <option value="V+A">Validados + admitidos</option>
+            <option value="Admitido">Admitido</option>
+            <option value="Validado">Validado</option>
+            <option value="Pagado">Pagado</option>
+            <option value="Baja">Baja</option>
+          </select>
+
+          <select
+            aria-label="Filtrar por expediente documental"
+            value={docFilter}
+            onChange={(e) => {
+              setDocFilter(e.target.value as DirectoryDocFilter);
+              onPageChange(0);
+            }}
+            className={`rounded-[8px] border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              docFilter !== 'Todos'
+                ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                : 'border-[#d8e1e9] bg-white text-[#314458]'
+            }`}
+          >
+            <option value="Todos">Expediente: Todos</option>
+            <option value="Al100">Al 100% (Completos + TyC)</option>
+            <option value="Completos">Docs: Completos</option>
+            <option value="Incompletos">Docs: Incompletos</option>
+            <option value="Faltantes">Docs: Faltantes</option>
+            <option value="TyC pendiente">TyC: Pendiente</option>
+          </select>
+
+          <select
+            aria-label="Filtrar por asistencia del evento"
+            value={attFilter}
+            onChange={(e) => {
+              onAttFilterChange(e.target.value as AttendanceQuickFilter);
+              onPageChange(0);
+            }}
+            className={`rounded-[8px] border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              attFilter !== 'Todos'
+                ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                : 'border-[#d8e1e9] bg-white text-[#314458]'
+            }`}
+          >
+            <option value="Todos">Asistencia ({ev}): Todas</option>
+            <option value="Sí">Asistió</option>
+            <option value="No">No asistió</option>
+            <option value="Pendiente">Sin registro</option>
+            <option value="Sin confirmar">Sin confirmar</option>
+            <option value="Discrepancias">Discrepancias</option>
+            <option value="Falta director">Falta captura director</option>
+            <option value="Falta biométrico">Falta biométrico</option>
+            {attFilter === 'V+A' && <option value="V+A">Validados + admitidos</option>}
+          </select>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                onQueryChange('');
+                onAttFilterChange('Todos');
+                setStatusFilter('Todos');
+                setDocFilter('Todos');
+                onPageChange(0);
+              }}
+              className="rounded-[7px] px-2 py-1.5 text-[12px] font-semibold text-[#1764ce] hover:bg-[#edf4ff] whitespace-nowrap"
+            >
+              Limpiar
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Guardrail callout when a search matches Recompra (RI) records */}
+      {recompraHits.length > 0 && (
+        <section
+          aria-label="Coincidencia de Recompra RI"
+          className="mb-3.5 rounded-[10px] border border-[#d6e0ea] bg-[#f6f8fb] p-3.5 text-[12.5px] text-[#355575]"
+        >
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e7eef6] px-2 py-0.5 text-[11px] font-bold text-[#355575]">
+              <Repeat className="h-3 w-3" /> RI · Recompra (informativo)
+            </span>
+            <span>
+              Se {recompraHits.length === 1 ? 'encontró' : 'encontraron'}{' '}
+              <b>{fmt(recompraHits.length)}</b>{' '}
+              {recompraHits.length === 1 ? 'registro de Recompra' : 'registros de Recompra'} para
+              esta búsqueda.
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {recompraHits.slice(0, 3).map((r) => (
+              <div
+                key={r.opp}
+                className="flex items-center gap-2 rounded-[8px] border border-[#dce5ef] bg-white px-2.5 py-1.5"
+              >
+                <span className="font-mono text-[12px] font-semibold text-[#13283d]">
+                  {r.id}
+                </span>
+                <span className="text-[#455a70]">{r.name}</span>
+                <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                  Ver ficha RI
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Desktop 360° Directory Table */}
+      <div className="utc-scroll hidden overflow-x-auto md:block">
+        <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+          <thead>
+            <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Matrícula / Alumno
+              </th>
+              {role !== 'director' && (
+                <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Campus</th>
+              )}
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Programa / Turno
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Inscripción / Postventa
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Documentos / TyC
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                Asistencia ({ev})
+              </th>
+              <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right">Ficha</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pageSlice.map((r) => {
+              const pvStatus = getPvStatus(r, pvDemoContact);
+              const task = teamTasks[r.opp];
+              const dirVal = r.att[ev]?.director || 'Pendiente';
+              const bioVal = r.att[ev]?.bio || 'Pendiente';
+              return (
+                <tr key={r.opp} className="hover:bg-[#f7faff]">
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenStudent(r.id)}
+                      className="font-mono text-[12px] font-semibold text-[#1764ce] hover:underline"
+                    >
+                      {r.id}
+                    </button>
+                    <div className="text-[12px] font-medium text-[#13283d]">{r.name}</div>
+                  </td>
+                  {role !== 'director' && (
+                    <td className="border-b border-[#edf1f5] px-3 py-2.5 text-[#33495f]">
+                      {r.campus}
+                    </td>
+                  )}
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                    <div className="font-medium text-[#13283d]">{r.program}</div>
+                    <div className="text-[11.5px] text-[#5f7286]">
+                      {r.turn} · {r.period}
+                    </div>
+                  </td>
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                    <div className="font-semibold text-[#13283d]">{r.status}</div>
+                    <div className="flex items-center gap-1.5 text-[11.5px] text-[#5f7286]">
+                      <span>PV: {pvStatus}</span>
+                      {task && (
+                        <span className="font-mono text-[10.5px] font-semibold text-[#1764ce]">
+                          · {task.folio}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <StatusBadge value={r.docStatus} />
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-[#5f7286]">
+                      TyC:{' '}
+                      <span
+                        className={
+                          r.termsAccepted
+                            ? 'font-semibold text-[#13705c]'
+                            : 'font-semibold text-[#b56d12]'
+                        }
+                      >
+                        {formatTermsAcceptedLabel(r.termsAccepted)}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                    <div className="flex items-center gap-1.5 text-[11.5px]">
+                      <span className="text-[#5f7286]">Dir:</span>
+                      <StatusBadge value={dirVal} />
+                      <span className="text-[#5f7286]">Bio:</span>
+                      <StatusBadge value={bioVal} />
+                    </div>
+                  </td>
+                  <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
+                    <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                      Ver ficha
+                    </Button>
+                  </td>
+                </tr>
+              );
+            })}
+            {!pageSlice.length && (
+              <tr>
+                <td
+                  colSpan={role !== 'director' ? 7 : 6}
+                  className="py-8 text-center text-[#5f7286]"
+                >
+                  Sin alumnos que coincidan con estos filtros.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile 360° Cards */}
+      <div className="grid gap-2.5 md:hidden">
+        {pageSlice.map((r) => {
+          const pvStatus = getPvStatus(r, pvDemoContact);
+          const dirVal = r.att[ev]?.director || 'Pendiente';
+          const bioVal = r.att[ev]?.bio || 'Pendiente';
+          return (
+            <article
+              key={r.opp}
+              className="rounded-[10px] border border-[#e2e9f0] bg-white p-3.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenStudent(r.id)}
+                    className="font-mono text-[13px] font-bold text-[#1764ce] hover:underline"
+                  >
+                    {r.id}
+                  </button>
+                  <div className="text-[13.5px] font-semibold text-[#13283d]">{r.name}</div>
+                  <div className="text-[12px] text-[#5f7286]">
+                    {role !== 'director' ? `${r.campus} · ` : ''}
+                    {r.program} · {r.turn}
+                  </div>
+                </div>
+                <StatusBadge value={r.docStatus} />
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#edf1f5] pt-2 text-[12px] text-[#52657b]">
+                <span>
+                  Inscripción: <b className="text-[#13283d]">{r.status}</b>
+                </span>
+                <span>PV: {pvStatus}</span>
+                <span>TyC: {formatTermsAcceptedLabel(r.termsAccepted)}</span>
+              </div>
+
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#edf1f5] pt-2 text-[12px]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-[#5f7286]">Dir:</span>
+                  <StatusBadge value={dirVal} />
+                  <span className="text-[#5f7286]">Bio:</span>
+                  <StatusBadge value={bioVal} />
+                </span>
+                <Button size="sm" onClick={() => onOpenStudent(r.id)}>
+                  Ver ficha
+                </Button>
+              </div>
+            </article>
+          );
+        })}
+        {!pageSlice.length && (
+          <div className="py-8 text-center text-[13px] text-[#5f7286]">
+            Sin alumnos que coincidan con estos filtros.
+          </div>
+        )}
+      </div>
+
+      {/* Pagination */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#5f7286]">
+        <span className="tabular-nums">
+          {fmt(matched.length)} alumnos · Página {safePage + 1} de {totalPages}
+        </span>
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            disabled={safePage === 0}
+            onClick={() => onPageChange(Math.max(0, safePage - 1))}
+          >
+            Anterior
+          </Button>
+          <Button
+            size="sm"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => onPageChange(Math.min(totalPages - 1, safePage + 1))}
+          >
+            Siguiente
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StudentsView({
   role,
   rows,
@@ -1099,7 +1525,8 @@ export function StudentsView({
   source,
   filters,
   campuses,
-  calendarRules,
+  pvDemoContact,
+  teamTasks,
   attFilter,
   query,
   pageIdx,
@@ -1109,9 +1536,7 @@ export function StudentsView({
   onQueryChange,
   onAttFilterChange,
   onPageChange,
-  onMark,
   onOpenStudent,
-  onNewTicket,
   onExportCsv,
   onExportRecompraCsv,
 }: {
@@ -1123,7 +1548,8 @@ export function StudentsView({
   source: AttendanceSource;
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
-  calendarRules: CalendarRule[];
+  pvDemoContact: Record<string, PostventaStatus>;
+  teamTasks: Record<string, TeamTask>;
   attFilter: AttendanceQuickFilter;
   query: string;
   pageIdx: number;
@@ -1133,9 +1559,7 @@ export function StudentsView({
   onQueryChange: (q: string) => void;
   onAttFilterChange: (f: AttendanceQuickFilter) => void;
   onPageChange: (p: number) => void;
-  onMark: (studentId: string, val: 'Sí' | 'No') => void;
   onOpenStudent: (studentId: string) => void;
-  onNewTicket: (studentId: string) => void;
   onExportCsv: () => void;
   onExportRecompraCsv: () => void;
 }) {
@@ -1146,7 +1570,7 @@ export function StudentsView({
         subtitle={
           studentTab === 'ri'
             ? 'Consulta informativa de alumnos Recompra (RI) — fuera de métricas operativas NI'
-            : `Padrón de Nuevo Ingreso (NI) y Recompra (RI), fichas individuales y exportación · ${ev}`
+            : `Consulta 360° de inscripción, Postventa, documentos y asistencia · ${ev}`
         }
         actions={
           studentTab === 'ri' ? (
@@ -1205,25 +1629,24 @@ export function StudentsView({
 
       {studentTab === 'ni' ? (
         <Panel
-          title="Alumnos de Nuevo Ingreso (NI)"
-          subtitle="Busca por matrícula o nombre y registra asistencia individual; abre la ficha para consultar todos los eventos."
+          title="Padrón 360° de Nuevo Ingreso (NI)"
+          subtitle="Vista consolidada de solo lectura. Abre la ficha del alumno para ver su historial, enviar avisos o levantar incidencias."
         >
-          <StudentTableSection
+          <DirectoryTableSection
             rows={rows}
             recompraRows={recompraRows}
             ev={ev}
             source={source}
             role={role}
-            calendarRules={calendarRules}
+            pvDemoContact={pvDemoContact}
+            teamTasks={teamTasks}
             attFilter={attFilter}
             query={query}
             pageIdx={pageIdx}
             onQueryChange={onQueryChange}
             onAttFilterChange={onAttFilterChange}
             onPageChange={onPageChange}
-            onMark={onMark}
             onOpenStudent={onOpenStudent}
-            onNewTicket={onNewTicket}
           />
         </Panel>
       ) : (

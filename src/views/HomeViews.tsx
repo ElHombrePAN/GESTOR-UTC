@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CalendarDays,
+  Check,
+  CheckCircle2,
   CheckSquare,
   Download,
+  FileCheck2,
   FilePlus2,
   Headphones,
   Repeat,
@@ -12,6 +15,7 @@ import {
   Search,
   Ticket as TicketIcon,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   BarChart,
@@ -32,21 +36,26 @@ import {
 import {
   compareAttendance,
   computeCounts,
+  computeDocumentSummary,
   fmt,
   getAttendanceVal,
   getPvStatus,
+  isEligibleForCapture,
+  isPendingTicket,
   officialSourceLabel,
   pct,
   PV_COMBINED,
   rate1,
   sourceYesCount,
   summarizeCampusEventWindow,
+  ticketResponsibility,
 } from '../lib/domain.ts';
 import { DIRECTOR_CAMPUS } from '../lib/seed.ts';
 import type {
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  DocumentStatus,
   Filters,
   OfficialSource,
   PageId,
@@ -57,6 +66,7 @@ import type {
   Ticket,
   ZoneName,
 } from '../lib/types.ts';
+import type { TermsFilter } from './DocumentsView.tsx';
 
 function buildCompareSlices(
   rows: StudentRecord[],
@@ -309,10 +319,17 @@ export function CampusRankingTable({
   );
 }
 
-// 1. DIRECTOR HOME — Reordered cleanly for daily campus work
+const ACTIONABLE_PV_SET = new Set([
+  'Ilocalizable',
+  'En riesgo de baja',
+  'No contactado',
+  'Seguimiento pendiente',
+]);
+
+// 1. DIRECTOR HOME — "Qué hacer hoy" Campus Command Center
 export function DirectorHomeView({
   rows,
-  recompraCount,
+  recompraRows,
   ev,
   events,
   filters,
@@ -320,7 +337,7 @@ export function DirectorHomeView({
   calendarRules,
   pvDemoContact,
   teamTasks,
-  openTicketCount,
+  tickets,
   onEventChange,
   onFiltersChange,
   onClearFilters,
@@ -328,13 +345,16 @@ export function DirectorHomeView({
   onOpenBulk,
   onOpenDates,
   onOpenPostventa,
+  onOpenDocuments,
   onOpenRecompra,
+  onOpenStudent,
+  onMarkStudent,
   onNewTicket,
   onNavigate,
   onExportCsv,
 }: {
   rows: StudentRecord[];
-  recompraCount: number;
+  recompraRows: StudentRecord[];
   ev: string;
   events: string[];
   filters: Filters;
@@ -342,7 +362,7 @@ export function DirectorHomeView({
   calendarRules: CalendarRule[];
   pvDemoContact: Record<string, PostventaStatus>;
   teamTasks: Record<string, TeamTask>;
-  openTicketCount: number;
+  tickets: Ticket[];
   onEventChange: (e: string) => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
@@ -355,72 +375,229 @@ export function DirectorHomeView({
   onOpenBulk: () => void;
   onOpenDates: () => void;
   onOpenPostventa: (status?: string, pendingOnly?: boolean) => void;
+  onOpenDocuments: (preset?: { doc?: DocumentStatus | 'Todos'; terms?: TermsFilter }) => void;
   onOpenRecompra: () => void;
+  onOpenStudent: (studentId: string) => void;
+  onMarkStudent: (studentId: string, val: 'Sí' | 'No') => void;
   onNewTicket: () => void;
   onNavigate: (p: PageId) => void;
   onExportCsv: () => void;
 }) {
   const [quickQuery, setQuickQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const admitted = rows.filter((r) => getPvStatus(r, pvDemoContact) === 'Admitido').length;
   const validated = rows.filter((r) => getPvStatus(r, pvDemoContact) === 'Validado').length;
   const ilocalizables = rows.filter(
     (r) => getPvStatus(r, pvDemoContact) === 'Ilocalizable',
   ).length;
+  const actionablePvCount = rows.filter((r) =>
+    ACTIONABLE_PV_SET.has(getPvStatus(r, pvDemoContact)),
+  ).length;
   const pendingNotices = rows.filter((r) => {
     const t = teamTasks[r.opp];
     return t && t.state !== 'Resuelta';
   }).length;
+
+  const dirYes = sourceYesCount(rows, ev, 'director');
+  const bioYes = sourceYesCount(rows, ev, 'bio');
+  const diffCount = rows.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
+  const missDir = rows.filter((r) => compareAttendance(r, ev) === 'Falta director').length;
+
+  const docSummary = useMemo(() => computeDocumentSummary(rows), [rows]);
+
+  const openTickets = useMemo(() => tickets.filter(isPendingTicket), [tickets]);
+  const plantelTurnTickets = useMemo(
+    () => tickets.filter((t) => ticketResponsibility(t) === 'Plantel').length,
+    [tickets],
+  );
+
   const windowInfo = summarizeCampusEventWindow(calendarRules, DIRECTOR_CAMPUS, ev);
+
+  // Instant universal search across NI & RI students
+  const liveMatches = useMemo(() => {
+    const q = quickQuery.trim().toLowerCase();
+    if (!q) return [];
+    const niHits = rows.filter((r) =>
+      `${r.id} ${r.name} ${r.program} ${r.turn}`.toLowerCase().includes(q),
+    );
+    const riHits = recompraRows.filter((r) =>
+      `${r.id} ${r.name} ${r.program} ${r.turn}`.toLowerCase().includes(q),
+    );
+    return [...niHits, ...riHits].slice(0, 6);
+  }, [quickQuery, rows, recompraRows]);
 
   const handleQuickSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    onRouteAttendance('Todos', 'director', quickQuery.trim());
+    const q = quickQuery.trim();
+    if (!q) {
+      onRouteAttendance('Todos', 'director');
+      return;
+    }
+    const exact = [...rows, ...recompraRows].find(
+      (r) => r.id.toLowerCase() === q.toLowerCase(),
+    );
+    if (exact) {
+      setSearchOpen(false);
+      onOpenStudent(exact.id);
+      return;
+    }
+    setSearchOpen(false);
+    onRouteAttendance('Todos', 'director', q);
   };
+
+  const admissionPct = rows.length ? Math.min(100, ((admitted + validated) * 100) / rows.length) : 0;
+  const attendancePct = rows.length ? Math.min(100, (dirYes * 100) / rows.length) : 0;
+  const docsReadyPct = docSummary.total
+    ? Math.min(100, (docSummary.readyCount * 100) / docSummary.total)
+    : 0;
 
   return (
     <div>
       <PageHeader
-        title="Mi campus · ECATEPEC"
-        subtitle={`Operación diaria de asistencia, admisión y solicitudes · ${ev}`}
+        title={`Mi campus · ${DIRECTOR_CAMPUS}`}
+        subtitle={`Centro operativo diario · ${ev} · ${fmt(rows.length)} alumnos NI`}
         actions={
-          <Button onClick={onExportCsv}>
-            <Download className="h-4 w-4" /> Exportar CSV
-          </Button>
+          <>
+            <Button onClick={onNewTicket}>
+              <FilePlus2 className="h-4 w-4" /> Nueva solicitud Banner
+            </Button>
+            <Button onClick={onExportCsv}>
+              <Download className="h-4 w-4" /> Exportar CSV
+            </Button>
+          </>
         }
       />
 
-      {/* 1. Primary Action Hero: Quick Attendance Capture + Event Switcher */}
-      <section className="mb-4 grid grid-cols-1 gap-5 rounded-[12px] border border-[#e2e9f0] border-t-4 border-t-[#1764ce] bg-white p-4 sm:p-5 shadow-[0_2px_10px_rgba(19,40,61,0.04)] lg:grid-cols-[1.5fr_1fr]">
-        <div>
-          <span className="text-[10px] font-bold tracking-[0.14em] uppercase text-[#1764ce]">
-            ACCIÓN PRINCIPAL
-          </span>
-          <h2 className="mt-1 mb-1 text-[21px] font-extrabold tracking-[-0.02em] text-[#13283d]">
-            Registrar asistencia
-          </h2>
-          <p className="m-0 text-[13px] text-[#5f7286]">
-            Busca por matrícula o nombre para abrir la ficha rápida y confirmar asistencia en segundos.
-          </p>
-          <form onSubmit={handleQuickSearch} className="mt-3 flex flex-wrap gap-2">
-            <div className="relative min-w-[200px] flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
-              <input
-                type="text"
-                value={quickQuery}
-                onChange={(e) => setQuickQuery(e.target.value)}
-                placeholder="Matrícula o nombre del alumno…"
-                aria-label="Buscar matrícula o nombre del alumno"
-                className="w-full rounded-[8px] border border-[#cdd8e3] bg-white py-2 pr-3 pl-9 text-[13.5px] text-[#13283d]"
-              />
-            </div>
-            <Button type="submit" variant="primary">
-              Buscar alumno
-            </Button>
-          </form>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            <Button onClick={() => onRouteAttendance('Todos', 'director')}>
-              <CheckSquare className="h-4 w-4" /> Pasar lista
+      {/* 1. Command Bar: Universal Live Search + Active Event Switcher */}
+      <section className="mb-4 grid grid-cols-1 gap-4 rounded-[12px] border border-[#e2e9f0] bg-white p-4 sm:p-5 shadow-[0_2px_10px_rgba(19,40,61,0.04)] lg:grid-cols-[1.45fr_1fr]">
+        <div className="flex flex-col justify-between gap-3">
+          <div>
+            <h2 className="m-0 text-[16px] font-bold tracking-[-0.01em] text-[#13283d]">
+              Buscar alumno o iniciar pase de lista
+            </h2>
+            <p className="mt-0.5 mb-0 text-[12.5px] text-[#5f7286]">
+              Escribe matrícula o nombre para abrir su ficha 360° o confirmar asistencia al instante.
+            </p>
+
+            <form onSubmit={handleQuickSearch} className="relative mt-3 flex flex-wrap gap-2">
+              <div className="relative min-w-[220px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
+                <input
+                  type="text"
+                  value={quickQuery}
+                  onFocus={() => setSearchOpen(true)}
+                  onBlur={() => window.setTimeout(() => setSearchOpen(false), 160)}
+                  onChange={(e) => {
+                    setQuickQuery(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  placeholder="Matrícula, nombre o programa (NI / RI)…"
+                  aria-label="Buscar matrícula o nombre del alumno"
+                  className="w-full rounded-[8px] border border-[#cdd8e3] bg-white py-2 pr-8 pl-9 text-[13.5px] text-[#13283d] focus:border-[#1764ce] focus:outline-none"
+                />
+                {quickQuery && (
+                  <button
+                    type="button"
+                    aria-label="Limpiar búsqueda rápida"
+                    onClick={() => {
+                      setQuickQuery('');
+                      setSearchOpen(false);
+                    }}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                {/* Instant Live Search Dropdown */}
+                {searchOpen && quickQuery.trim().length > 0 && (
+                  <div
+                    role="listbox"
+                    aria-label="Resultados rápidos de alumnos"
+                    onMouseDown={(e) => e.preventDefault()}
+                    className="absolute top-full right-0 left-0 z-30 mt-1.5 overflow-hidden rounded-[10px] border border-[#cfdbe7] bg-white shadow-[0_12px_28px_rgba(19,40,61,0.14)]"
+                  >
+                    {liveMatches.length > 0 ? (
+                      <ul className="m-0 list-none divide-y divide-[#edf1f5] p-0">
+                        {liveMatches.map((r) => {
+                          const dirVal = r.att[ev]?.director || 'Pendiente';
+                          const eligible =
+                            !r.recompra &&
+                            isEligibleForCapture(calendarRules, r, ev, 'director');
+                          return (
+                            <li
+                              key={r.opp}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12.5px] hover:bg-[#f6faff]"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchOpen(false);
+                                  onOpenStudent(r.id);
+                                }}
+                                className="min-w-0 flex-1 text-left"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-[12px] font-bold text-[#1764ce]">
+                                    {r.id}
+                                  </span>
+                                  <span className="truncate font-semibold text-[#13283d]">
+                                    {r.name}
+                                  </span>
+                                  {r.recompra && (
+                                    <span className="inline-flex items-center gap-0.5 rounded-[4px] bg-[#e7eef6] px-1.5 py-0.5 text-[10px] font-bold text-[#355575]">
+                                      RI · Informativo
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="truncate text-[11.5px] text-[#5f7286]">
+                                  {r.program} · {r.turn}
+                                  {!r.recompra ? ` · Docs: ${r.docStatus}` : ''}
+                                </div>
+                              </button>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {!r.recompra && <StatusBadge value={dirVal} />}
+                                {eligible && dirVal !== 'Sí' && (
+                                  <Button
+                                    size="sm"
+                                    variant="yes"
+                                    onClick={() => onMarkStudent(r.id, 'Sí')}
+                                  >
+                                    <Check className="h-3.5 w-3.5" /> Sí
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    setSearchOpen(false);
+                                    onOpenStudent(r.id);
+                                  }}
+                                >
+                                  Ver ficha
+                                </Button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <div className="px-3.5 py-3 text-[12.5px] text-[#5f7286]">
+                        Sin coincidencias en {DIRECTOR_CAMPUS} para &ldquo;{quickQuery.trim()}&rdquo;.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <Button type="submit" variant="primary">
+                Buscar
+              </Button>
+            </form>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button variant="primary" onClick={() => onRouteAttendance('Todos', 'director')}>
+              <CheckSquare className="h-4 w-4" /> Pasar lista ({ev})
             </Button>
             <Button onClick={onOpenBulk}>
               <Upload className="h-4 w-4" /> Pegar matrículas
@@ -428,15 +605,13 @@ export function DirectorHomeView({
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-3 rounded-[10px] bg-[#f0f5fb] p-4">
+        <div className="flex flex-col justify-between gap-2.5 rounded-[10px] border border-[#e4ecf4] bg-[#f7fafe] p-3.5">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5f7286]">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[#5f7286]">
                 Evento activo
               </span>
-              <strong className="mt-0.5 block text-[17px] font-bold text-[#13283d]">
-                {ev}
-              </strong>
+              <strong className="mt-0.5 block text-[16px] font-bold text-[#13283d]">{ev}</strong>
             </div>
             <StatusBadge
               value={windowInfo.status === 'Parcial' ? 'Programada' : windowInfo.status}
@@ -450,7 +625,7 @@ export function DirectorHomeView({
             options={events.map((e) => ({ value: e, label: e }))}
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#dce6f2] pt-2.5 text-[12px] text-[#465e77]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2eaf3] pt-2 text-[12px] text-[#465e77]">
             <span className="inline-flex items-center gap-1.5">
               <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#1764ce]" />
               {windowInfo.summaryText}
@@ -466,7 +641,7 @@ export function DirectorHomeView({
         </div>
       </section>
 
-      {/* 2. Academic Filters governing all indicators consistently */}
+      {/* 2. Global Academic Filters */}
       <FilterDrawer
         role="director"
         filters={filters}
@@ -475,133 +650,243 @@ export function DirectorHomeView({
         onClearAll={onClearFilters}
       />
 
-      {/* 3. Unified Admission & Attendance Indicators (same filtered universe) */}
-      <Panel
-        title="Avance de admisión"
-        subtitle={`${fmt(rows.length)} alumnos en el universo actual de ECATEPEC`}
-      >
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => onOpenPostventa(PV_COMBINED)}
-            className="flex flex-col gap-1.5 rounded-[9px] border border-[#e2e9f0] border-l-4 border-l-[#245ea5] bg-gradient-to-r from-[#eff5fd] to-white p-4 text-left transition-colors hover:border-[#245ea5]"
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[13px] font-bold text-[#13283d]">
-                Validados + admitidos
-              </span>
-              <strong className="text-[26px] font-extrabold tracking-[-0.03em] tabular-nums text-[#245ea5]">
-                {pct(admitted + validated, rows.length)}
-              </strong>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-[#dce7f5]">
-              <div
-                className="h-full rounded-full bg-[#245ea5] transition-all"
-                style={{
-                  width: `${rows.length ? Math.min(100, ((admitted + validated) * 100) / rows.length) : 0}%`,
-                }}
-              />
-            </div>
-            <small className="text-[12px] text-[#5f7286]">
-              {fmt(validated)} validados + {fmt(admitted)} admitidos de {fmt(rows.length)} alumnos
-            </small>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenPostventa('Admitido')}
-            className="flex flex-col gap-1.5 rounded-[9px] border border-[#e2e9f0] border-l-4 border-l-[#13705c] bg-gradient-to-r from-[#eff8f4] to-white p-4 text-left transition-colors hover:border-[#13705c]"
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[13px] font-bold text-[#13283d]">
-                Avance de admitidos
-              </span>
-              <strong className="text-[26px] font-extrabold tracking-[-0.03em] tabular-nums text-[#13705c]">
-                {pct(admitted, rows.length)}
-              </strong>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-[#d8ede4]">
-              <div
-                className="h-full rounded-full bg-[#13705c] transition-all"
-                style={{
-                  width: `${rows.length ? Math.min(100, (admitted * 100) / rows.length) : 0}%`,
-                }}
-              />
-            </div>
-            <small className="text-[12px] text-[#5f7286]">
-              {fmt(admitted)} admitidos de {fmt(rows.length)} alumnos
-            </small>
-          </button>
-        </div>
-      </Panel>
-
-      <SourceMetricStrip
-        rows={rows}
-        ev={ev}
-        onRouteAttendance={(f, src) => onRouteAttendance(f, src)}
-      />
-
-      <RecompraNoticeStrip
-        count={recompraCount}
-        scopeLabel={DIRECTOR_CAMPUS}
-        onOpen={onOpenRecompra}
-      />
-
-      {/* 4. Actionable Follow-up: Postventa & Banner Tickets */}
-      <Panel
-        title="Avance postventa"
-        subtitle={`${fmt(ilocalizables)} ${ilocalizables === 1 ? 'alumno ilocalizable' : 'alumnos ilocalizables'} · ${fmt(pendingNotices)} ${pendingNotices === 1 ? 'aviso pendiente' : 'avisos pendientes'} · ECATEPEC`}
-        action={
-          <div className="flex flex-wrap gap-2">
-            <Button variant="primary" onClick={() => onOpenPostventa('Ilocalizable')}>
-              <Headphones className="h-4 w-4" /> Ver ilocalizables
-            </Button>
-            {pendingNotices > 0 && (
-              <Button onClick={() => onOpenPostventa('', true)}>
-                Avisos pendientes · {pendingNotices}
-              </Button>
-            )}
-            <Button onClick={() => onOpenPostventa('')}>Ver todos los estatus</Button>
+      {/* 3. Pulso del campus — 4 Equal-Weight KPI Cards */}
+      <section aria-label="Pulso del campus" className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => onOpenPostventa(PV_COMBINED)}
+          className="flex flex-col justify-between gap-2 rounded-[12px] border border-[#e2e9f0] bg-white p-4 text-left shadow-[0_2px_10px_rgba(19,40,61,0.04)] transition-colors hover:border-[#9ebde5]"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[12px] font-semibold text-[#52657b]">Admisión (V + A)</span>
+            <ArrowRight className="h-3.5 w-3.5 text-[#8ea2b8]" />
           </div>
-        }
+          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+            {pct(admitted + validated, rows.length)}
+          </strong>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e3ecf7]">
+            <div
+              className="h-full rounded-full bg-[#245ea5] transition-all"
+              style={{ width: `${admissionPct}%` }}
+            />
+          </div>
+          <small className="text-[11.5px] tabular-nums text-[#5f7286]">
+            {fmt(validated)} validados · {fmt(admitted)} admitidos
+          </small>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onRouteAttendance('Todos', 'director')}
+          className="flex flex-col justify-between gap-2 rounded-[12px] border border-[#e2e9f0] bg-white p-4 text-left shadow-[0_2px_10px_rgba(19,40,61,0.04)] transition-colors hover:border-[#8cc7b4]"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="truncate text-[12px] font-semibold text-[#52657b]">
+              Asistencia · {ev}
+            </span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#8ea2b8]" />
+          </div>
+          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+            {pct(dirYes, rows.length)}
+          </strong>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#dcedea]">
+            <div
+              className="h-full rounded-full bg-[#0f9f89] transition-all"
+              style={{ width: `${attendancePct}%` }}
+            />
+          </div>
+          <small className="text-[11.5px] tabular-nums text-[#5f7286]">
+            Director {fmt(dirYes)} · Biométrico {pct(bioYes, rows.length)}
+          </small>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenDocuments()}
+          className="flex flex-col justify-between gap-2 rounded-[12px] border border-[#e2e9f0] bg-white p-4 text-left shadow-[0_2px_10px_rgba(19,40,61,0.04)] transition-colors hover:border-[#8cc7b4]"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[12px] font-semibold text-[#52657b]">Expediente al 100%</span>
+            <ArrowRight className="h-3.5 w-3.5 text-[#8ea2b8]" />
+          </div>
+          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+            {pct(docSummary.readyCount, docSummary.total)}
+          </strong>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#dff1e9]">
+            <div
+              className="h-full rounded-full bg-[#13705c] transition-all"
+              style={{ width: `${docsReadyPct}%` }}
+            />
+          </div>
+          <small className="text-[11.5px] tabular-nums text-[#5f7286]">
+            {fmt(docSummary.completos)} docs completos · {fmt(docSummary.termsAccepted)} TyC
+          </small>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenRecompra}
+          className="flex flex-col justify-between gap-2 rounded-[12px] border border-[#e2e9f0] bg-[#f8fafc] p-4 text-left shadow-[0_2px_10px_rgba(19,40,61,0.03)] transition-colors hover:border-[#9ebde5] hover:bg-white"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#455a70]">
+              <Repeat className="h-3.5 w-3.5 text-[#52657b]" /> Recompra (RI)
+            </span>
+            <span className="rounded-[4px] bg-[#e7eef6] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#355575]">
+              Informativo
+            </span>
+          </div>
+          <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#355575]">
+            {fmt(recompraRows.length)}
+          </strong>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e6edf5]" />
+          <small className="text-[11.5px] text-[#5f7286]">
+            Fuera de asistencia, admisión y Banner
+          </small>
+        </button>
+      </section>
+
+      {/* 4. Actionable Daily Triage Strip: Tu lista de pendientes hoy */}
+      <Panel
+        title="Tu lista de pendientes hoy"
+        subtitle="Prioridades accionables de tu campus; pulsa cualquier tarjeta para atenderla."
       >
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
           <button
             type="button"
-            onClick={() => onRouteAttendance('Discrepancias', 'director')}
-            className="flex flex-col items-start rounded-[10px] border border-[#d6e0ea] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f5f9ff]"
+            onClick={() =>
+              onRouteAttendance(diffCount > 0 ? 'Discrepancias' : 'Falta director', 'director')
+            }
+            className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
           >
-            <strong className="flex items-center gap-1.5 text-[13.5px] font-bold text-[#13283d]">
-              <AlertTriangle className="h-4 w-4 text-[#b56d12]" /> Revisar diferencias
-            </strong>
-            <small className="mt-1 text-[12px] text-[#5f7286]">
-              Director vs. evidencia biométrica
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
+                <AlertTriangle
+                  className={`h-4 w-4 shrink-0 ${
+                    diffCount > 0 ? 'text-[#bf3f4a]' : 'text-[#13705c]'
+                  }`}
+                />
+                Discrepancias
+              </span>
+              <span
+                className={`rounded-[5px] px-2 py-0.5 text-[12px] font-extrabold tabular-nums ${
+                  diffCount > 0
+                    ? 'bg-[#fcecef] text-[#a82c3c]'
+                    : 'bg-[#e6f5ef] text-[#12664a]'
+                }`}
+              >
+                {fmt(diffCount)}
+              </span>
+            </div>
+            <small className="text-[11.5px] text-[#5f7286]">
+              {missDir > 0
+                ? `Director vs. Bio · ${fmt(missDir)} sin captura director`
+                : 'Director vs. evidencia biométrica'}
+            </small>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onOpenDocuments(
+                docSummary.faltantes > 0
+                  ? { doc: 'Faltantes', terms: 'Todos' }
+                  : { doc: 'Todos', terms: 'Atencion' },
+              )
+            }
+            className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
+                <FileCheck2
+                  className={`h-4 w-4 shrink-0 ${
+                    docSummary.pendingActionCount > 0 ? 'text-[#b56d12]' : 'text-[#13705c]'
+                  }`}
+                />
+                Docs / TyC pendientes
+              </span>
+              <span
+                className={`rounded-[5px] px-2 py-0.5 text-[12px] font-extrabold tabular-nums ${
+                  docSummary.faltantes > 0
+                    ? 'bg-[#fcecef] text-[#a82c3c]'
+                    : docSummary.pendingActionCount > 0
+                      ? 'bg-[#fff4dd] text-[#92600d]'
+                      : 'bg-[#e6f5ef] text-[#12664a]'
+                }`}
+              >
+                {fmt(docSummary.pendingActionCount)}
+              </span>
+            </div>
+            <small className="text-[11.5px] text-[#5f7286]">
+              {fmt(docSummary.faltantes)} faltantes · {fmt(docSummary.termsPending)} sin TyC
+            </small>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onOpenPostventa(
+                actionablePvCount > 0 ? '__ACTIONABLE__' : '',
+                actionablePvCount === 0 && pendingNotices > 0,
+              )
+            }
+            className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
+                <Headphones
+                  className={`h-4 w-4 shrink-0 ${
+                    actionablePvCount > 0 ? 'text-[#b56d12]' : 'text-[#13705c]'
+                  }`}
+                />
+                Seguimiento Postventa
+              </span>
+              <span
+                className={`rounded-[5px] px-2 py-0.5 text-[12px] font-extrabold tabular-nums ${
+                  actionablePvCount > 0
+                    ? 'bg-[#fff4dd] text-[#92600d]'
+                    : 'bg-[#e6f5ef] text-[#12664a]'
+                }`}
+              >
+                {fmt(actionablePvCount)}
+              </span>
+            </div>
+            <small className="text-[11.5px] text-[#5f7286]">
+              {fmt(ilocalizables)} ilocalizables · {fmt(pendingNotices)}{' '}
+              {pendingNotices === 1 ? 'aviso abierto' : 'avisos abiertos'}
             </small>
           </button>
 
           <button
             type="button"
             onClick={() => onNavigate('tickets')}
-            className="flex flex-col items-start rounded-[10px] border border-[#d6e0ea] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f5f9ff]"
+            className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
           >
-            <strong className="flex items-center gap-1.5 text-[13.5px] font-bold text-[#13283d]">
-              <TicketIcon className="h-4 w-4 text-[#1764ce]" /> Mis solicitudes · {openTicketCount}
-            </strong>
-            <small className="mt-1 text-[12px] text-[#5f7286]">
-              Consultar respuesta de Banner
-            </small>
-          </button>
-
-          <button
-            type="button"
-            onClick={onNewTicket}
-            className="flex flex-col items-start rounded-[10px] border border-[#d6e0ea] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f5f9ff]"
-          >
-            <strong className="flex items-center gap-1.5 text-[13.5px] font-bold text-[#13283d]">
-              <FilePlus2 className="h-4 w-4 text-[#13835c]" /> Nueva solicitud
-            </strong>
-            <small className="mt-1 text-[12px] text-[#5f7286]">
-              Levantar folio para Banner
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
+                {plantelTurnTickets > 0 ? (
+                  <TicketIcon className="h-4 w-4 shrink-0 text-[#1764ce]" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#13705c]" />
+                )}
+                Tickets Banner
+              </span>
+              <span
+                className={`rounded-[5px] px-2 py-0.5 text-[12px] font-extrabold tabular-nums ${
+                  plantelTurnTickets > 0
+                    ? 'bg-[#eaf2ff] text-[#1055b7]'
+                    : openTickets.length > 0
+                      ? 'bg-[#edf2f7] text-[#46586a]'
+                      : 'bg-[#e6f5ef] text-[#12664a]'
+                }`}
+              >
+                {fmt(plantelTurnTickets > 0 ? plantelTurnTickets : openTickets.length)}
+              </span>
+            </div>
+            <small className="text-[11.5px] text-[#5f7286]">
+              {plantelTurnTickets > 0
+                ? `${fmt(plantelTurnTickets)} requieren tu acción · ${fmt(openTickets.length)} en proceso`
+                : `${fmt(openTickets.length)} solicitudes en proceso con Banner`}
             </small>
           </button>
         </div>
@@ -635,7 +920,7 @@ export function DirectorHomeView({
       </div>
 
       <NoticeBox>
-        Datos ficticios de demostración. La fuente biométrica es de solo lectura para directores. * Consolidada provisional: cuenta un Sí de cualquiera de las fuentes, manteniendo visibles las discrepancias.
+        Datos ficticios de demostración. La fuente biométrica es de solo lectura para directores.
       </NoticeBox>
     </div>
   );

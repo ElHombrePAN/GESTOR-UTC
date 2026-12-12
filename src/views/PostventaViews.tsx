@@ -98,6 +98,7 @@ export function PostventaCampusView({
   onCampusChange,
   onSelectStatus,
   onPageChange,
+  onOpenStudent,
   onOpenCase,
   onNewTicket,
   onOpenTicket,
@@ -118,6 +119,7 @@ export function PostventaCampusView({
   onCampusChange: (campus: string) => void;
   onSelectStatus: (status: string, pending?: boolean) => void;
   onPageChange: (p: number) => void;
+  onOpenStudent: (studentId: string) => void;
   onOpenCase: (opp: string) => void;
   onNewTicket: (studentId: string) => void;
   onOpenTicket: (ticketId: string) => void;
@@ -653,8 +655,16 @@ export function PostventaCampusView({
                     return (
                       <tr key={r.opp} className="hover:bg-[#f7faff]">
                         <td className="border-b border-[#edf1f5] px-3 py-2.5">
-                          <div className="font-semibold text-[#13283d]">{r.name}</div>
-                          <div className="font-mono text-[11.5px] text-[#5f7286]">{r.id}</div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenStudent(r.id)}
+                            className="text-left group"
+                          >
+                            <div className="font-semibold text-[#1764ce] group-hover:underline">
+                              {r.name}
+                            </div>
+                            <div className="font-mono text-[11.5px] text-[#5f7286]">{r.id}</div>
+                          </button>
                         </td>
                         <td className="border-b border-[#edf1f5] px-3 py-2.5">
                           <div className="font-medium text-[#13283d]">{r.program}</div>

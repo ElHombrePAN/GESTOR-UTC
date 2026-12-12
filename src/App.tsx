@@ -21,6 +21,7 @@ import {
   buildCutCommitPayload,
   buildReverseCutPayload,
   compareAttendance,
+  computeNavBadges,
   csvEncode,
   defaultPageForRole,
   EMPTY_FILTERS,
@@ -35,7 +36,6 @@ import {
   IMPORT_LABELS,
   isEligibleForCapture,
   isPageAllowed,
-  isPendingTicket,
   scheduleStatus,
   studentMatchesFilters,
   type CutDryRunResult,
@@ -48,6 +48,7 @@ import type {
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  DocumentStatus,
   EditionMode,
   Filters,
   OfficialSource,
@@ -75,7 +76,7 @@ import {
   AttendanceView,
   StudentsView,
 } from './views/AttendanceStudentsView.tsx';
-import { DocumentsView } from './views/DocumentsView.tsx';
+import { DocumentsView, type TermsFilter } from './views/DocumentsView.tsx';
 import {
   DirectorHomeView,
   ExecutiveHomeView,
@@ -130,9 +131,14 @@ export default function App() {
   const [boardCampus, setBoardCampus] = useState('');
   const [boardOwner, setBoardOwner] = useState('');
 
-  // Tickets & Risks state
-  const [ticketView, setTicketView] = useState<'dashboard' | 'queue'>('dashboard');
+  // Tickets, Documents & Risks state
+  const [ticketView, setTicketView] = useState<'dashboard' | 'queue'>('queue');
   const [ticketFilters, setTicketFilters] = useState<TicketFiltersState>(EMPTY_TICKET_FILTERS);
+  const [docPreset, setDocPreset] = useState<{
+    doc?: DocumentStatus | 'Todos';
+    terms?: TermsFilter;
+    nonce: number;
+  } | null>(null);
   const [riskKey, setRiskKey] = useState('');
 
   // Modal state
@@ -240,7 +246,7 @@ export default function App() {
   const roster = useMemo(() => getRoster(data.teamUsers), [data.teamUsers]);
 
   // Complete clean reset when switching profile (fixes stale filter leaks from V0.7)
-  const resetTransientViewState = useCallback(() => {
+  const resetTransientViewState = useCallback((nextRole?: RoleId) => {
     setFilters(EMPTY_FILTERS);
     setAttFilter('Todos');
     setQuery('');
@@ -253,15 +259,16 @@ export default function App() {
     setBoardOwner('');
     setBoardScope('mine');
     setTicketFilters(EMPTY_TICKET_FILTERS);
-    setTicketView('dashboard');
+    setTicketView(nextRole === 'director' ? 'queue' : 'dashboard');
+    setDocPreset(null);
     setRiskKey('');
     setStudentTab('ni');
     setModal(null);
   }, []);
 
   const handleRoleChange = (val: string) => {
-    resetTransientViewState();
     if (val.startsWith('advisor:')) {
+      resetTransientViewState('advisor');
       const advisorName = val.slice('advisor:'.length);
       setRole('advisor');
       setTeamAdvisor(advisorName);
@@ -269,6 +276,7 @@ export default function App() {
       setPage('board');
     } else {
       const nextRole = val as RoleId;
+      resetTransientViewState(nextRole);
       setRole(nextRole);
       setTeamAdvisor('');
       setSource(nextRole === 'director' ? 'director' : data.officialSource);
@@ -281,7 +289,7 @@ export default function App() {
   const handleEditionChange = (mode: EditionMode) => {
     setEdition(mode);
     if (mode === 'externo' && role !== 'director' && role !== 'operations') {
-      resetTransientViewState();
+      resetTransientViewState('director');
       setRole('director');
       setTeamAdvisor('');
       setSource('director');
@@ -302,6 +310,12 @@ export default function App() {
       : defaultPageForRole(role);
     if (allowed === 'home') {
       setSource(role === 'director' ? 'director' : data.officialSource);
+    }
+    if (allowed === 'tickets' && role === 'director') {
+      setTicketView('queue');
+    }
+    if (allowed === 'documents') {
+      setDocPreset({ doc: 'Todos', terms: 'Todos', nonce: Date.now() });
     }
     setPage(allowed);
     if (allowed === 'students') setStudentTab('ni');
@@ -385,9 +399,9 @@ export default function App() {
     () => getTicketScope(data.tickets, role),
     [data.tickets, role],
   );
-  const openTicketCount = useMemo(
-    () => scopedTickets.filter((t) => !['Cerrada', 'Rechazada'].includes(t.status)).length,
-    [scopedTickets],
+  const navBadges = useMemo(
+    () => computeNavBadges(data, role, ev, teamAdvisor),
+    [data, role, ev, teamAdvisor],
   );
 
   // Operational write handlers (all synced to /api/team!)
@@ -1049,6 +1063,7 @@ export default function App() {
       mobileMenuOpen={mobileMenuOpen}
       roomStatus={roomStatus}
       toastMessage={toastMessage}
+      navBadges={navBadges}
       onNavigate={handleNavigate}
       onRoleChange={handleRoleChange}
       onEditionChange={handleEditionChange}
@@ -1063,7 +1078,7 @@ export default function App() {
       {activePage === 'home' && role === 'director' && (
         <DirectorHomeView
           rows={filteredActiveRows}
-          recompraCount={filteredRecompraRows.length}
+          recompraRows={filteredRecompraRows}
           ev={ev}
           events={data.events}
           filters={filters}
@@ -1071,7 +1086,7 @@ export default function App() {
           calendarRules={data.calendarRules}
           pvDemoContact={data.pvDemoContact}
           teamTasks={data.teamTasks}
-          openTicketCount={openTicketCount}
+          tickets={scopedTickets}
           onEventChange={setEv}
           onFiltersChange={(f) => {
             setFilters(f);
@@ -1091,7 +1106,18 @@ export default function App() {
             setPage('postventa');
             window.scrollTo(0, 0);
           }}
+          onOpenDocuments={(preset) => {
+            setDocPreset({
+              doc: preset?.doc || 'Todos',
+              terms: preset?.terms || 'Todos',
+              nonce: Date.now(),
+            });
+            setPage('documents');
+            window.scrollTo(0, 0);
+          }}
           onOpenRecompra={handleOpenRecompra}
+          onOpenStudent={(id) => setModal({ type: 'student', id })}
+          onMarkStudent={(id, val) => handleMarkStudent(id, val, false)}
           onNewTicket={() => setModal({ type: 'newTicket' })}
           onNavigate={handleNavigate}
           onExportCsv={exportCurrentStudents}
@@ -1190,6 +1216,7 @@ export default function App() {
           filters={filters}
           campuses={data.campuses}
           teamTasks={data.teamTasks}
+          initialFilter={docPreset}
           onFiltersChange={(f) => {
             setFilters(f);
             setPageIdx(0);
@@ -1214,7 +1241,8 @@ export default function App() {
           source={source}
           filters={filters}
           campuses={data.campuses}
-          calendarRules={data.calendarRules}
+          pvDemoContact={data.pvDemoContact}
+          teamTasks={data.teamTasks}
           attFilter={attFilter}
           query={query}
           pageIdx={pageIdx}
@@ -1232,9 +1260,7 @@ export default function App() {
           onQueryChange={setQuery}
           onAttFilterChange={setAttFilter}
           onPageChange={setPageIdx}
-          onMark={(id, val) => handleMarkStudent(id, val, false)}
           onOpenStudent={(id) => setModal({ type: 'student', id })}
-          onNewTicket={(id) => setModal({ type: 'newTicket', studentId: id })}
           onExportCsv={exportCurrentStudents}
           onExportRecompraCsv={exportRecompraStudents}
         />
@@ -1267,6 +1293,7 @@ export default function App() {
             setPvPage(0);
           }}
           onPageChange={setPvPage}
+          onOpenStudent={(id) => setModal({ type: 'student', id })}
           onOpenCase={(opp) => setModal({ type: 'pvCase', opp })}
           tickets={data.tickets}
           onNewTicket={(studentId) => setModal({ type: 'newTicket', studentId })}

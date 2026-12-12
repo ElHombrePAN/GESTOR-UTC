@@ -7,6 +7,7 @@ import {
   buildReverseCutPayload,
   compareAttendance,
   computeDocumentSummary,
+  computeNavBadges,
   csvEncode,
   csvParse,
   EMPTY_FILTERS,
@@ -536,4 +537,61 @@ test('Document status (Completos/Incompletos/Faltantes) and Terms & Conditions p
   assert.equal(restored.docStatus, prevDoc);
   assert.equal(restored.termsAccepted, prevTerms);
 });
+
+test('computeNavBadges calculates accurate pending counters per role and excludes RI records', () => {
+  let state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+
+  const dirBadges = computeNavBadges(state, 'director', 'Inicio de clases');
+  const dirNi = getFilteredRecords(state.records, 'director', EMPTY_FILTERS);
+  const expectedDiff = dirNi.filter((r) => compareAttendance(r, 'Inicio de clases') === 'Diferencia').length;
+  const expectedMissingDocs = dirNi.filter((r) => r.docStatus === 'Faltantes').length;
+
+  assert.equal(dirBadges.attendance ?? 0, expectedDiff);
+  assert.equal(dirBadges.documents ?? 0, expectedMissingDocs);
+  assert.ok((dirBadges.postventa ?? 0) > 0);
+  assert.equal(dirBadges.board, undefined);
+
+  // Register advisor and add a Postventa task; increments board badge for admin & advisor
+  const student = dirNi[0];
+  state = applyRoomEvent(state, {
+    rev: 1,
+    kind: 'advisor',
+    body: {
+      name: 'Ana Ruiz',
+      source: student.advisor,
+      at: '2026-12-10T11:55:00Z',
+    },
+  });
+  state = applyRoomEvent(state, {
+    rev: 2,
+    kind: 'task',
+    body: {
+      opp: student.opp,
+      fields: {
+        student: student.id,
+        name: student.name,
+        campus: student.campus,
+        owner: 'Ana Ruiz',
+        routingSource: student.advisor,
+        state: 'Pendiente',
+      },
+      events: [
+        {
+          kind: 'Aviso de campus',
+          text: 'Seguimiento urgente',
+          actor: 'Director Ecatepec',
+          at: '2026-12-10T12:00:00Z',
+        },
+      ],
+    },
+  });
+
+  const adminBadges = computeNavBadges(state, 'admin', 'Inicio de clases');
+  assert.equal(adminBadges.board, 1);
+  assert.ok((adminBadges.tickets ?? 0) > 0);
+
+  const advisorBadges = computeNavBadges(state, 'advisor', 'Inicio de clases', 'Ana Ruiz');
+  assert.equal(advisorBadges.board, 1);
+});
+
 

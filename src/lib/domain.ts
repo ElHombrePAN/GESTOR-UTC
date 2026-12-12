@@ -331,6 +331,52 @@ export function computeDocumentSummary(records: StudentRecord[]): DocumentSummar
   };
 }
 
+const ACTIONABLE_PV_STATUSES = new Set<PostventaStatus>([
+  'Ilocalizable',
+  'En riesgo de baja',
+  'No contactado',
+  'Seguimiento pendiente',
+]);
+
+export function computeNavBadges(
+  state: Pick<AppDataState, 'records' | 'pvDemoContact' | 'teamTasks' | 'tickets'>,
+  role: RoleId,
+  ev: string,
+  teamAdvisor = '',
+): Partial<Record<PageId, number>> {
+  const badges: Partial<Record<PageId, number>> = {};
+  const activeNi = getScopedRecords(state.records, role).filter(
+    (r) => !r.absent && !r.recompra,
+  );
+
+  const discrepancies = activeNi.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
+  if (discrepancies > 0) badges.attendance = discrepancies;
+
+  const missingDocs = activeNi.filter((r) => r.docStatus === 'Faltantes').length;
+  if (missingDocs > 0) badges.documents = missingDocs;
+
+  const actionablePv = activeNi.filter((r) =>
+    ACTIONABLE_PV_STATUSES.has(getPvStatus(r, state.pvDemoContact)),
+  ).length;
+  if (actionablePv > 0) badges.postventa = actionablePv;
+
+  const scopedTickets = getTicketScope(state.tickets, role);
+  const ticketNeedAction =
+    role === 'director'
+      ? scopedTickets.filter((t) => ticketResponsibility(t) === 'Plantel').length
+      : scopedTickets.filter((t) => ticketResponsibility(t) === 'Banner').length;
+  if (ticketNeedAction > 0) badges.tickets = ticketNeedAction;
+
+  const openTasks = Object.values(state.teamTasks).filter((t) => {
+    if (t.state === 'Resuelta') return false;
+    if (role === 'advisor' && teamAdvisor) return t.owner === teamAdvisor;
+    return true;
+  }).length;
+  if (openTasks > 0) badges.board = openTasks;
+
+  return badges;
+}
+
 export const PV_COMBINED = 'Validados + admitidos';
 
 export function fmt(n: number): string {
