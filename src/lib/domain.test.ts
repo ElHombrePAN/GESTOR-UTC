@@ -27,9 +27,14 @@ import {
   getFilteredRecords,
   getPvStatus,
   getTeamMembersForLeader,
+  hasClosedNoticeHistory,
   IMPORT_FIELDS,
   isEligibleForCapture,
   isPageAllowed,
+  isTaskActiveNotice,
+  isTaskClosed,
+  isTaskPendingNotice,
+  isTaskResolvedNotice,
   isValidDocumentStatusInput,
   isValidRecompraInput,
   isValidTermsAcceptedInput,
@@ -44,6 +49,7 @@ import {
   summarizeCampusEventWindow,
   ticketResponsibility,
   validateCutData,
+  visibleClosedBy,
 } from './domain.ts';
 import {
   InMemoryRoomStore,
@@ -820,3 +826,209 @@ test('Recompra, Documentos/TyC parsing and nav badges remain accurate across all
   const pending = state.tickets.find((t) => t.status === 'Pendiente')!;
   assert.equal(ticketResponsibility(pending), 'Banner');
 });
+
+test('Postventa notices can be closed by Director or Postventa, clearing active indicators while preserving archived history and reopening safely', () => {
+  const fixedDate = new Date('2026-12-10T12:00:00Z');
+  let state = createSeedState(fixedDate);
+
+  // Seed includes 6 historical closed notices outside Ecatepec
+  const seededClosed = Object.values(state.teamTasks).filter((t) => isTaskClosed(t));
+  assert.equal(seededClosed.length, 6);
+  assert.ok(seededClosed.every((t) => t.campus !== 'ECATEPEC'));
+  assert.ok(seededClosed.every((t) => hasClosedNoticeHistory(t)));
+  assert.ok(seededClosed.every((t) => !isTaskActiveNotice(t) && !isTaskPendingNotice(t) && !isTaskResolvedNotice(t)));
+
+  // RoomStore validation accepts Cerrada + closure fields and rejects malformed closure fields
+  const practice = findPracticeCaseRecord(state.records, state.pvDemoContact)!;
+  const closePayload = {
+    opp: practice.opp,
+    fields: {
+      student: practice.id,
+      name: practice.name,
+      campus: practice.campus,
+      owner: 'Asesor A',
+      routingSource: 'Asesor A',
+      state: 'Cerrada',
+      closedAt: '2026-12-10T17:00:00Z',
+      closedBy: 'Asesor A',
+      closeReason: 'Alumno confirmado en clases y expediente al corriente.',
+      closedCount: 1,
+    },
+    events: [
+      {
+        kind: 'Cierre de aviso',
+        text: 'Alumno confirmado en clases y expediente al corriente.',
+        actor: 'Asesor A',
+        at: '2026-12-10T17:00:00Z',
+      },
+    ],
+  };
+  assert.equal(isValidRoomPayload('task', closePayload), true);
+  assert.equal(
+    isValidRoomPayload('task', {
+      opp: practice.opp,
+      fields: { state: 'Cerrada', closedCount: -2 },
+    }),
+    false,
+  );
+
+  // 1) Director opens a notice on Ecatepec practice student
+  const badgesBeforeNotice = computeNavBadges(state, 'supervisor', 'Inicio de clases');
+  state = applyRoomEvent(state, {
+    rev: 1,
+    kind: 'task',
+    body: {
+      opp: practice.opp,
+      fields: {
+        student: practice.id,
+        name: practice.name,
+        campus: practice.campus,
+        owner: 'Asesor A',
+        routingSource: 'Asesor A',
+        state: 'Pendiente',
+      },
+      events: [
+        {
+          kind: 'Aviso desde campus',
+          text: 'El alumno asistió al plantel hoy.',
+          actor: 'Director Ecatepec',
+          at: '2026-12-10T16:00:00Z',
+        },
+      ],
+    },
+  });
+
+  const activeTask = state.teamTasks[practice.opp];
+  assert.equal(isTaskActiveNotice(activeTask), true);
+  assert.equal(isTaskPendingNotice(activeTask), true);
+  assert.equal(isTaskClosed(activeTask), false);
+  const allFolios = Object.values(state.teamTasks).map((t) => t.folio);
+  assert.equal(new Set(allFolios).size, allFolios.length, 'Every Postventa notice folio must be unique');
+  assert.notEqual(activeTask.folio, 'PV-00001');
+
+  const badgesWithOpen = computeNavBadges(state, 'supervisor', 'Inicio de clases');
+  assert.equal(badgesWithOpen.board, (badgesBeforeNotice.board ?? 0) + 1);
+
+  const matchWithOpen = findCampusPresenceMatches(
+    getFilteredRecords(state.records, 'director', EMPTY_FILTERS),
+    'Inicio de clases',
+    state.pvDemoContact,
+    state.teamTasks,
+  ).find((m) => m.record.opp === practice.opp);
+  assert.equal(matchWithOpen?.hasOpenNotice, true);
+
+  // 2) Postventa closes the notice -> active indicators clear, history stays archived, advisor identity redacted for Director
+  state = applyRoomEvent(state, {
+    rev: 2,
+    kind: 'task',
+    body: {
+      opp: practice.opp,
+      fields: {
+        state: 'Cerrada',
+        closedAt: '2026-12-10T17:00:00Z',
+        closedBy: 'Asesor A',
+        closeReason: 'Validación completada con alumno.',
+      },
+      events: [
+        {
+          kind: 'Cierre de aviso',
+          text: 'Validación completada con alumno.',
+          actor: 'Asesor A',
+          at: '2026-12-10T17:00:00Z',
+        },
+      ],
+    },
+  });
+
+  const closedTask = state.teamTasks[practice.opp];
+  assert.equal(closedTask.state, 'Cerrada');
+  assert.equal(isTaskClosed(closedTask), true);
+  assert.equal(isTaskActiveNotice(closedTask), false);
+  assert.equal(isTaskPendingNotice(closedTask), false);
+  assert.equal(hasClosedNoticeHistory(closedTask), true);
+  assert.equal(closedTask.closedCount, 1);
+  assert.equal(closedTask.closedBy, 'Asesor A');
+  assert.equal(visibleClosedBy(closedTask, 'director'), 'Postventa');
+  assert.equal(visibleClosedBy(closedTask, 'operations'), 'Postventa');
+  assert.equal(visibleClosedBy(closedTask, 'supervisor'), 'Asesor A');
+
+  // Supervisor board badge returns to baseline, and campus presence alert no longer thinks there is an open notice
+  const badgesAfterClose = computeNavBadges(state, 'supervisor', 'Inicio de clases');
+  assert.equal(badgesAfterClose.board, badgesBeforeNotice.board);
+
+  const matchAfterClose = findCampusPresenceMatches(
+    getFilteredRecords(state.records, 'director', EMPTY_FILTERS),
+    'Inicio de clases',
+    state.pvDemoContact,
+    state.teamTasks,
+  ).find((m) => m.record.opp === practice.opp);
+  assert.equal(matchAfterClose?.hasOpenNotice, false);
+
+  // Deactivating Asesor A does NOT touch closed historical task ownership
+  state = applyRoomEvent(state, {
+    rev: 3,
+    kind: 'advisor',
+    body: { op: 'toggle', name: 'Asesor A', active: false, at: '2026-12-10T17:10:00Z' },
+  });
+  assert.equal(state.teamTasks[practice.opp].owner, 'Asesor A');
+  assert.equal(state.teamTasks[practice.opp].state, 'Cerrada');
+
+  // 3) Director reopens the notice -> prior closure history & closedCount preserved, active notice restored
+  state = applyRoomEvent(state, {
+    rev: 4,
+    kind: 'task',
+    body: {
+      opp: practice.opp,
+      fields: {
+        state: 'Pendiente',
+      },
+      events: [
+        {
+          kind: 'Aviso desde campus',
+          text: 'Reapertura: alumno solicita confirmación de horario.',
+          actor: 'Director Ecatepec',
+          at: '2026-12-10T18:00:00Z',
+        },
+      ],
+    },
+  });
+
+  const reopenedTask = state.teamTasks[practice.opp];
+  assert.equal(reopenedTask.state, 'Pendiente');
+  assert.equal(isTaskActiveNotice(reopenedTask), true);
+  assert.equal(isTaskClosed(reopenedTask), false);
+  assert.equal(hasClosedNoticeHistory(reopenedTask), true);
+  assert.equal(reopenedTask.closedCount, 1);
+  assert.equal(reopenedTask.closedAt, undefined);
+  assert.equal(reopenedTask.history.length, 3);
+
+  // 4) Director closes the reopened notice -> closedCount increments to 2 and Director identity stays visible
+  state = applyRoomEvent(state, {
+    rev: 5,
+    kind: 'task',
+    body: {
+      opp: practice.opp,
+      fields: {
+        state: 'Cerrada',
+        closedAt: '2026-12-10T18:30:00Z',
+        closedBy: 'Director Ecatepec',
+        closeReason: 'Cerrado por Director tras confirmar asistencia en plantel.',
+      },
+      events: [
+        {
+          kind: 'Cierre de aviso',
+          text: 'Cerrado por Director tras confirmar asistencia en plantel.',
+          actor: 'Director Ecatepec',
+          at: '2026-12-10T18:30:00Z',
+        },
+      ],
+    },
+  });
+
+  const reclosedTask = state.teamTasks[practice.opp];
+  assert.equal(reclosedTask.state, 'Cerrada');
+  assert.equal(reclosedTask.closedCount, 2);
+  assert.equal(visibleClosedBy(reclosedTask, 'director'), 'Director Ecatepec');
+  assert.equal(reclosedTask.history.filter((h) => h.kind === 'Cierre de aviso').length, 2);
+});
+

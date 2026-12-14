@@ -374,6 +374,51 @@ export function hasCampusPresenceAlert(
   return cell.director === 'Sí' || cell.bio === 'Sí';
 }
 
+export function isTaskClosed(task?: TeamTask): boolean {
+  return Boolean(task && task.state === 'Cerrada');
+}
+
+export function isTaskActiveNotice(task?: TeamTask): boolean {
+  return Boolean(task && task.state !== 'Cerrada');
+}
+
+export function isTaskPendingNotice(task?: TeamTask): boolean {
+  return Boolean(task && (task.state === 'Pendiente' || task.state === 'En gestión'));
+}
+
+export function isTaskResolvedNotice(task?: TeamTask): boolean {
+  return Boolean(task && task.state === 'Resuelta');
+}
+
+export function hasClosedNoticeHistory(task?: TeamTask): boolean {
+  if (!task) return false;
+  return (
+    task.state === 'Cerrada' ||
+    (task.closedCount ?? 0) > 0 ||
+    task.history.some((h) => h.kind === 'Cierre de aviso')
+  );
+}
+
+export function visibleClosedBy(task: Pick<TeamTask, 'closedBy'>, role: RoleId): string {
+  const actor = task.closedBy || '';
+  if (!actor) return '—';
+  if (canSeeAdvisorIdentity(role)) return actor;
+  return actor.startsWith('Director') ? actor : 'Postventa';
+}
+
+export function nextTaskFolio(teamTasks: Record<string, TeamTask>, fallbackSeq = 1): string {
+  let maxSeq = 0;
+  for (const task of Object.values(teamTasks)) {
+    const m = /^PV-(\d+)$/i.exec(task.folio || '');
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  const next = Math.max(maxSeq + 1, fallbackSeq);
+  return 'PV-' + String(next).padStart(5, '0');
+}
+
 export function findCampusPresenceMatches(
   records: StudentRecord[],
   ev: string,
@@ -394,7 +439,7 @@ export function findCampusPresenceMatches(
       directorAt: ts?.director,
       bioAt: ts?.bio,
       pvAt: r.pvUpdatedAt || r.paidAt,
-      hasOpenNotice: Boolean(task && task.state !== 'Resuelta'),
+      hasOpenNotice: isTaskPendingNotice(task),
     });
   }
   return alerts;
@@ -582,7 +627,7 @@ export function computeNavBadges(
       : null;
 
   const openTasks = Object.values(state.teamTasks).filter((t) => {
-    if (t.state === 'Resuelta') return false;
+    if (!isTaskPendingNotice(t)) return false;
     if (role === 'advisor' && teamActor) return t.owner === teamActor;
     if (role === 'team_leader' && teamMembers) return Boolean(t.owner && teamMembers.has(t.owner));
     return true;
@@ -2064,7 +2109,9 @@ export function computeCohortRecoveryFunnel(
   for (const r of started) {
     const task = teamTasks[r.opp];
     if (!task) continue;
-    const noticeEv = task.history.find((h) => h.kind === 'Aviso desde campus');
+    const noticeEv = task.history.find(
+      (h) => h.kind === 'Aviso desde campus' || h.kind === 'Aviso de campus',
+    );
     if (noticeEv) {
       noticedPairs.push({ record: r, noticeAt: noticeEv.at, task });
     }
@@ -2221,7 +2268,7 @@ export function applyRoomEvent(
       // If an advisor is deactivated, unassign their open tasks back to Supervisor queue
       const nextTasks: Record<string, TeamTask> = {};
       for (const [opp, task] of Object.entries(state.teamTasks)) {
-        if (!active && task.state !== 'Resuelta' && userKey(task.owner) === key) {
+        if (!active && isTaskPendingNotice(task) && userKey(task.owner) === key) {
           nextTasks[opp] = {
             ...task,
             owner: '',
@@ -2259,7 +2306,7 @@ export function applyRoomEvent(
       if (
         active &&
         role === 'advisor' &&
-        task.state !== 'Resuelta' &&
+        isTaskPendingNotice(task) &&
         !task.owner &&
         task.routingSource &&
         advisorFor(task.routingSource, nextUsers) === name
@@ -2374,7 +2421,7 @@ export function applyRoomEvent(
       ? { ...prev, history: [...prev.history] }
       : {
           opp,
-          folio: 'PV-' + String(rev).padStart(5, '0'),
+          folio: nextTaskFolio(state.teamTasks, rev),
           student: fields.student || '',
           name: fields.name || '',
           campus: fields.campus || '',
@@ -2394,13 +2441,40 @@ export function applyRoomEvent(
           ? rawOwner
           : base.routingSource;
 
+    const nextState = (fields.state as TeamTaskState) || base.state;
+    const closingNow = nextState === 'Cerrada' && base.state !== 'Cerrada';
+    const reopeningNow = base.state === 'Cerrada' && nextState !== 'Cerrada';
+    const closeEvent = events.find((e) => e.kind === 'Cierre de aviso');
+    const prevClosedCount = base.closedCount ?? (base.state === 'Cerrada' ? 1 : 0);
+
     const updated: TeamTask = {
       ...base,
       ...fields,
       owner,
       routingSource,
-      state: (fields.state as TeamTaskState) || base.state,
+      state: nextState,
       revision: rev,
+      closedCount:
+        fields.closedCount !== undefined
+          ? fields.closedCount
+          : closingNow
+            ? prevClosedCount + 1
+            : prevClosedCount,
+      closedAt: reopeningNow
+        ? undefined
+        : nextState === 'Cerrada'
+          ? fields.closedAt || closeEvent?.at || base.closedAt || new Date().toISOString()
+          : base.closedAt,
+      closedBy: reopeningNow
+        ? undefined
+        : nextState === 'Cerrada'
+          ? fields.closedBy || closeEvent?.actor || base.closedBy
+          : base.closedBy,
+      closeReason: reopeningNow
+        ? undefined
+        : nextState === 'Cerrada'
+          ? fields.closeReason || closeEvent?.text || base.closeReason
+          : base.closeReason,
       history: [...base.history, ...events],
     };
 

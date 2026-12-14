@@ -13,6 +13,7 @@ import {
   computeDocumentSummary,
   fmt,
   formatTermsAcceptedLabel,
+  isTaskActiveNotice,
   pct,
 } from '../lib/domain.ts';
 import { DIRECTOR_CAMPUS } from '../lib/seed.ts';
@@ -700,6 +701,7 @@ export function DocumentsView({
             <tbody>
               {pageSlice.map((r) => {
                 const task = teamTasks[r.opp];
+                const activeTask = isTaskActiveNotice(task) ? task : undefined;
                 const needsAttention = r.docStatus !== 'Completos' || !r.termsAccepted;
                 return (
                   <tr key={r.opp} className="hover:bg-[#f7faff]">
@@ -736,7 +738,7 @@ export function DocumentsView({
                         {role === 'director' && onOpenPvCase && needsAttention && (
                           <Button size="sm" onClick={() => onOpenPvCase(r.opp)}>
                             <Send className="h-3 w-3" />
-                            {task ? task.folio : 'Avisar'}
+                            {activeTask ? activeTask.folio : 'Avisar'}
                           </Button>
                         )}
                         <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
@@ -773,6 +775,7 @@ export function DocumentsView({
         <div className="grid gap-2.5 md:hidden">
           {pageSlice.map((r) => {
             const task = teamTasks[r.opp];
+            const activeTask = isTaskActiveNotice(task) ? task : undefined;
             const needsAttention = r.docStatus !== 'Completos' || !r.termsAccepted;
             return (
               <article
@@ -804,7 +807,7 @@ export function DocumentsView({
                   <div className="flex items-center gap-1.5">
                     {role === 'director' && onOpenPvCase && needsAttention && (
                       <Button size="sm" onClick={() => onOpenPvCase(r.opp)}>
-                        {task ? task.folio : 'Avisar'}
+                        {activeTask ? activeTask.folio : 'Avisar'}
                       </Button>
                     )}
                     <Button size="sm" onClick={() => onOpenStudent(r.opp)}>

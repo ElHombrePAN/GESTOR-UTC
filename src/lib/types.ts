@@ -255,7 +255,7 @@ export interface DemoUser {
   active: boolean;
 }
 
-export type TeamTaskState = 'Pendiente' | 'En gestión' | 'Resuelta';
+export type TeamTaskState = 'Pendiente' | 'En gestión' | 'Resuelta' | 'Cerrada';
 
 export interface TeamTaskEvent {
   kind: string;
@@ -277,6 +277,10 @@ export interface TeamTask {
   revision: number;
   deliveryConfirmed?: boolean;
   deliveryMode?: 'remote' | 'local';
+  closedAt?: string;
+  closedBy?: string;
+  closeReason?: string;
+  closedCount?: number;
   history: TeamTaskEvent[];
 }
 

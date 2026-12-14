@@ -191,6 +191,10 @@ export function isValidRoomPayload(kind: RoomEventKind, body: unknown): boolean 
       'routingSource',
       'deliveryConfirmed',
       'deliveryMode',
+      'closedAt',
+      'closedBy',
+      'closeReason',
+      'closedCount',
     ]);
     return (
       isId(b.opp) &&
@@ -199,7 +203,15 @@ export function isValidRoomPayload(kind: RoomEventKind, body: unknown): boolean 
       !Array.isArray(fields) &&
       Object.keys(fields).every((k) => allowedFieldKeys.has(k)) &&
       (fields.owner === undefined || isName(fields.owner)) &&
-      ['Pendiente', 'En gestión', 'Resuelta'].includes(String(fields.state)) &&
+      (fields.closedBy === undefined || isName(fields.closedBy)) &&
+      (fields.closedAt === undefined || typeof fields.closedAt === 'string') &&
+      (fields.closeReason === undefined ||
+        (typeof fields.closeReason === 'string' && fields.closeReason.length <= 500)) &&
+      (fields.closedCount === undefined ||
+        (typeof fields.closedCount === 'number' &&
+          Number.isInteger(fields.closedCount) &&
+          fields.closedCount >= 0)) &&
+      ['Pendiente', 'En gestión', 'Resuelta', 'Cerrada'].includes(String(fields.state)) &&
       Array.isArray(events) &&
       events.length > 0 &&
       events.every(

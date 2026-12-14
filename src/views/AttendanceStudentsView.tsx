@@ -7,7 +7,6 @@ import {
   NoticeBox,
   PageHeader,
   Panel,
-  SegmentedControl,
   StatusBadge,
 } from '../components/ui.tsx';
 import {
@@ -16,6 +15,8 @@ import {
   formatTermsAcceptedLabel,
   getPvStatus,
   isEligibleForCapture,
+  isTaskActiveNotice,
+  pct,
   rate1,
   scheduleStatus,
   sourceYesCount,
@@ -728,11 +729,20 @@ export function AttendanceView({
         }
       />
 
-      <Panel
-        title="Evento y fuente de consulta"
-        subtitle="Cada evento conserva su historial independiente."
-        action={
-          windowInfo && onOpenDates ? (
+      <section
+        aria-label="Evento y fuente de consulta"
+        className="mb-4 rounded-[12px] border border-[#e2e9f0] bg-white p-4 shadow-[0_2px_10px_rgba(19,40,61,0.04)] sm:p-5"
+      >
+        <div className="mb-3.5 flex flex-wrap items-start justify-between gap-2.5 border-b border-[#edf2f7] pb-3">
+          <div>
+            <h2 className="m-0 text-[15px] font-bold text-[#13283d]">
+              Evento y fuente de consulta
+            </h2>
+            <p className="mt-0.5 mb-0 text-[12px] text-[#5f7286]">
+              Elige la etapa que deseas consultar y la fuente que aplica a los filtros rápidos de la tabla.
+            </p>
+          </div>
+          {windowInfo && onOpenDates && (
             <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#dce6f2] bg-[#f4f8fd] px-3 py-1.5 text-[12px] text-[#355575]">
               <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#1764ce]" />
               <StatusBadge
@@ -747,37 +757,132 @@ export function AttendanceView({
                 Ver fechas
               </button>
             </div>
-          ) : undefined
-        }
-      >
-        <div className="flex flex-col gap-3">
-          <SegmentedControl
-            ariaLabel="Evento de asistencia"
-            value={ev}
-            onChange={(nextEv) => {
-              onEventChange(nextEv);
-              onPageChange(0);
-            }}
-            options={events.map((e) => ({ value: e, label: e }))}
-          />
-          <SegmentedControl
-            ariaLabel="Fuente de asistencia"
-            value={source}
-            onChange={(nextSource) => {
-              onSourceChange(nextSource);
-              onPageChange(0);
-            }}
-            options={[
-              { value: 'director', label: 'Directores' },
-              { value: 'bio', label: 'Biométricos' },
-              { value: 'consolidada', label: 'Consolidada*' },
-            ]}
-          />
+          )}
         </div>
-        <p className="mt-2 mb-0 text-[11.5px] text-[#5f7286]">
-          * Regla provisional: Sí si alguna fuente confirma asistencia; No si ambas indican No.
-        </p>
-      </Panel>
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_1.15fr] xl:items-start">
+          {/* 1. Event stage selector */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#52657b]">
+                1. Etapa de asistencia
+              </span>
+              <span className="text-[11px] text-[#6d8094]">Historial independiente por evento</span>
+            </div>
+            <div
+              role="group"
+              aria-label="Evento de asistencia"
+              className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+            >
+              {events.map((eName) => {
+                const active = ev === eName;
+                const evYes = sourceYesCount(rows, eName, source);
+                return (
+                  <button
+                    key={eName}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      onEventChange(eName);
+                      onPageChange(0);
+                    }}
+                    className={`flex flex-col items-start justify-between rounded-[9px] border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7] ring-1 ring-inset ring-[#1764ce]/15'
+                        : 'border-[#e2e9f0] bg-[#fafcfe] text-[#314458] hover:border-[#b7cde7] hover:bg-white'
+                    }`}
+                  >
+                    <span className="text-[12.5px] font-bold leading-snug">{eName}</span>
+                    <span
+                      className={`mt-1 text-[11px] font-semibold tabular-nums ${
+                        active ? 'text-[#1764ce]' : 'text-[#6d8094]'
+                      }`}
+                    >
+                      {pct(evYes, rows.length)} · {fmt(evYes)}/{fmt(rows.length)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 2. Source selector with plain-language meaning and live counts */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#52657b]">
+                2. Fuente para filtrar la tabla
+              </span>
+              <span className="text-[11px] text-[#6d8094]">No altera tus capturas ni el biométrico</span>
+            </div>
+            <div
+              role="group"
+              aria-label="Fuente de asistencia"
+              className="grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+            >
+              {(
+                [
+                  {
+                    value: 'director' as const,
+                    label: 'Director',
+                    desc: 'Pase de lista del plantel',
+                    yes: sourceYesCount(rows, ev, 'director'),
+                  },
+                  {
+                    value: 'bio' as const,
+                    label: 'Biométrico',
+                    desc: 'Registro automático de acceso',
+                    yes: sourceYesCount(rows, ev, 'bio'),
+                  },
+                  {
+                    value: 'consolidada' as const,
+                    label: 'Consolidada',
+                    desc: 'Sí si al menos una confirma',
+                    yes: sourceYesCount(rows, ev, 'consolidada'),
+                  },
+                ]
+              ).map((opt) => {
+                const active = source === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      onSourceChange(opt.value);
+                      onPageChange(0);
+                    }}
+                    className={`flex flex-col justify-between rounded-[9px] border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-[#1764ce] bg-[#eff5fd] ring-1 ring-inset ring-[#1764ce]/15'
+                        : 'border-[#e2e9f0] bg-[#fafcfe] hover:border-[#b7cde7] hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span
+                        className={`text-[12.5px] font-bold ${
+                          active ? 'text-[#1055b7]' : 'text-[#13283d]'
+                        }`}
+                      >
+                        {opt.label}
+                      </span>
+                      <span
+                        className={`text-[12px] font-extrabold tabular-nums ${
+                          active ? 'text-[#1764ce]' : 'text-[#355575]'
+                        }`}
+                      >
+                        {pct(opt.yes, rows.length)}
+                      </span>
+                    </div>
+                    <span className="mt-0.5 text-[11px] leading-snug text-[#5f7286]">
+                      {opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
 
       <FilterDrawer
         role={role}
@@ -1398,7 +1503,7 @@ function DirectoryTableSection({
                     <div className="font-semibold text-[#13283d]">{r.status}</div>
                     <div className="flex items-center gap-1.5 text-[11.5px] text-[#5f7286]">
                       <span>PV: {pvStatus}</span>
-                      {task && (
+                      {isTaskActiveNotice(task) && task && (
                         <span className="font-mono text-[10.5px] font-semibold text-[#1764ce]">
                           · {task.folio}
                         </span>

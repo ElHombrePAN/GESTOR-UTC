@@ -22,6 +22,8 @@ export function StatusBadge({ value }: { value: string }) {
     cls = 'bg-[#e6f5ef] text-[#12664a]';
   } else if (['no', 'rechazada', 'diferencia', 'faltantes'].includes(normalized)) {
     cls = 'bg-[#fcecef] text-[#a82c3c]';
+  } else if (normalized === 'cerrada') {
+    cls = 'bg-[#e8eff6] text-[#355575]';
   } else if (
     [
       'pendiente',

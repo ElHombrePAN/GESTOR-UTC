@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CalendarDays,
   Check,
+  CheckCircle2,
   Download,
   Layers,
   MessageSquare,
@@ -44,11 +46,13 @@ import {
   IMPORT_ALIASES,
   IMPORT_LABELS,
   isEligibleForCapture,
+  isTaskClosed,
   scheduleStatus,
   summarizeCampusEventWindow,
   ticketResponsibility,
   userKey,
   validateCutData,
+  visibleClosedBy,
   type CutDryRunResult,
 } from '../lib/domain.ts';
 import { measurePayloadBytes } from '../lib/roomStore.ts';
@@ -116,6 +120,7 @@ export function AppModals({
   onApplyBulk,
   onSaveStudentNote,
   onSendCampusNotice,
+  onCloseNotice,
   onOpenTaskFromCase,
   onSaveTask,
   onUpdatePvStatus,
@@ -151,6 +156,7 @@ export function AppModals({
   onApplyBulk: (source: 'director' | 'bio', eventName: string, validOpps: string[]) => void;
   onSaveStudentNote: (oppOrId: string, text: string, internal?: boolean) => void;
   onSendCampusNotice: (opp: string, text: string) => Promise<boolean> | void;
+  onCloseNotice?: (opp: string, reason?: string) => Promise<boolean> | void;
   onOpenTaskFromCase: (opp: string) => void;
   onSaveTask: (
     opp: string,
@@ -515,9 +521,15 @@ export function AppModals({
             {role === 'director' && !r.absent && (
               <Button onClick={() => onOpenModal({ type: 'pvCase', opp: r.opp })}>
                 {linkedTask ? (
-                  <>
-                    <MessageSquare className="h-3.5 w-3.5" /> Ver aviso {linkedTask.folio}
-                  </>
+                  isTaskClosed(linkedTask) ? (
+                    <>
+                      <Archive className="h-3.5 w-3.5" /> Histórico {linkedTask.folio}
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquare className="h-3.5 w-3.5" /> Ver aviso {linkedTask.folio}
+                    </>
+                  )
                 ) : (
                   <>
                     <Send className="h-3.5 w-3.5" /> Avisar a Postventa
@@ -1135,12 +1147,16 @@ export function AppModals({
     );
   }
 
-  // 5. POSTVENTA CASE MODAL (V0.8: accurate delivery badge, separate evidences, anti-double-click, no auto PV-status change)
+  // 5. POSTVENTA CASE MODAL (V0.8+: accurate delivery badge, separate evidences, close notice + full history)
   if (modal.type === 'pvCase') {
     const r = scoped.find((x) => x.opp === modal.opp && !x.absent);
     if (!r) return null;
     const task = state.teamTasks[r.opp];
     const isDirector = role === 'director';
+    const isClosed = isTaskClosed(task);
+    const canCloseFromCase = Boolean(
+      task && !isClosed && onCloseNotice && (isDirector || role === 'supervisor' || role === 'admin'),
+    );
     const history = filterVisibleTaskHistory(task?.history || [], role);
     const pvStatus = getPvStatus(r, state.pvDemoContact);
     const dirAtt = r.att[ev]?.director || 'Pendiente';
@@ -1157,15 +1173,33 @@ export function AppModals({
     return (
       <Modal
         open
-        title="Seguimiento de Postventa"
+        title={isClosed ? 'Histórico de aviso a Postventa' : 'Seguimiento de Postventa'}
         onClose={onClose}
-        maxWidth="max-w-[600px]"
+        maxWidth="max-w-[620px]"
         footer={
           isDirector ? (
             <>
-              <Button onClick={onClose}>Cerrar</Button>
+              <Button onClick={onClose}>Salir</Button>
+              {canCloseFromCase && (
+                <Button
+                  variant={task?.state === 'Resuelta' ? 'primary' : 'yes'}
+                  disabled={pvSending}
+                  onClick={async () => {
+                    if (pvSending || !onCloseNotice) return;
+                    setPvSending(true);
+                    try {
+                      await onCloseNotice(r.opp, pvNote.trim());
+                    } finally {
+                      setPvSending(false);
+                    }
+                  }}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {pvSending ? 'Cerrando…' : 'Cerrar aviso'}
+                </Button>
+              )}
               <Button
-                variant="primary"
+                variant={task?.state === 'Resuelta' || isClosed ? 'default' : 'primary'}
                 disabled={pvSending}
                 onClick={async () => {
                   if (pvSending) return;
@@ -1184,14 +1218,33 @@ export function AppModals({
                 <Send className="h-3.5 w-3.5" />
                 {pvSending
                   ? 'Enviando aviso…'
-                  : task
-                    ? 'Agregar nuevo aviso a Postventa'
-                    : 'Avisar a Postventa'}
+                  : isClosed
+                    ? 'Reabrir con nuevo aviso'
+                    : task
+                      ? 'Agregar seguimiento'
+                      : 'Avisar a Postventa'}
               </Button>
             </>
           ) : task ? (
             <>
-              <Button onClick={onClose}>Cerrar</Button>
+              <Button onClick={onClose}>Salir</Button>
+              {canCloseFromCase && (
+                <Button
+                  variant="yes"
+                  disabled={pvSending}
+                  onClick={async () => {
+                    if (pvSending || !onCloseNotice) return;
+                    setPvSending(true);
+                    try {
+                      await onCloseNotice(r.opp, '');
+                    } finally {
+                      setPvSending(false);
+                    }
+                  }}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Cerrar aviso
+                </Button>
+              )}
               <Button variant="primary" onClick={() => onOpenTaskFromCase(r.opp)}>
                 Gestionar tarea
               </Button>
@@ -1267,6 +1320,13 @@ export function AppModals({
           <div className="mb-3 flex flex-wrap items-center gap-2 text-[13px]">
             <b className="font-mono text-[#1764ce]">{task.folio}</b>
             <StatusBadge value={task.state} />
+            {(task.closedCount ?? 0) > 0 && (
+              <span className="rounded bg-[#eef3f8] px-2 py-0.5 text-[11px] font-semibold text-[#455a70]">
+                {task.closedCount === 1
+                  ? '1 cierre registrado'
+                  : `${task.closedCount} cierres registrados`}
+              </span>
+            )}
             {showAdvisor && (
               <span className="text-[12px] text-[#5f7286]">
                 · Responsable: <b className="text-[#13283d]">{task.owner || 'Sin asignar'}</b>
@@ -1275,12 +1335,39 @@ export function AppModals({
           </div>
         )}
 
+        {task && isClosed && (
+          <div className="mb-3 rounded-[9px] border border-[#cfdbe7] bg-[#f4f7fa] px-3.5 py-2.5 text-[12.5px] text-[#2c445c]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-[#13283d]">
+                <Archive className="h-4 w-4 text-[#355575]" />
+                Aviso cerrado y archivado en histórico
+              </span>
+              {task.closedAt && (
+                <span className="text-[11.5px] text-[#5f7286] tabular-nums">
+                  {formatDateMX(task.closedAt)}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-[12px] text-[#455a70]">
+              Cerrado por <b className="text-[#13283d]">{visibleClosedBy(task, role)}</b>
+              {task.closeReason ? ` · ${task.closeReason}` : ''}
+            </div>
+            <p className="mt-1 mb-0 text-[11.5px] text-[#5f7286]">
+              Ya no suma en avisos activos para mantener limpios los indicadores; el historial completo permanece disponible.
+            </p>
+          </div>
+        )}
+
         {history.length > 0 ? (
           <div className="utc-scroll mb-4 max-h-[30vh] space-y-2 overflow-y-auto">
             {history.map((e, i) => (
               <div
                 key={`${e.at}-${i}`}
-                className="rounded-[8px] border border-[#e3ebf3] bg-[#fafcff] px-3 py-2 text-[12.5px]"
+                className={`rounded-[8px] border px-3 py-2 text-[12.5px] ${
+                  e.kind === 'Cierre de aviso'
+                    ? 'border-[#cfdbe7] bg-[#f4f7fa]'
+                    : 'border-[#e3ebf3] bg-[#fafcff]'
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <span>
@@ -1302,19 +1389,31 @@ export function AppModals({
 
         {isDirector && (
           <>
-            <NoticeBox className="mb-3">
-              Este aviso notifica al equipo de Postventa sin modificar automáticamente su estatus
-              oficial ({pvStatus}). Si envías otro aviso sobre el mismo alumno, se añade al mismo
-              folio {task ? task.folio : 'sin duplicar el caso'}.
-            </NoticeBox>
+            {!isClosed && (
+              <NoticeBox className="mb-3">
+                {task
+                  ? `Puedes cerrar el aviso ${task.folio} para limpiar tus indicadores activos (quedará guardado en el histórico) o agregar una actualización sobre el mismo folio.`
+                  : `Este aviso notifica al equipo de Postventa sin modificar automáticamente su estatus oficial (${pvStatus}).`}
+              </NoticeBox>
+            )}
             <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#13283d]">
-              ¿Qué confirmó el campus?
+              {isClosed
+                ? '¿Necesitas reabrir este seguimiento? Escribe el motivo del nuevo aviso'
+                : task
+                  ? 'Comentario de cierre (opcional) o actualización para Postventa'
+                  : '¿Qué confirmó el campus?'}
               <textarea
                 rows={3}
                 maxLength={500}
                 value={pvNote}
                 onChange={(e) => setPvNote(e.target.value)}
-                placeholder="Ej. El alumno acudió presencialmente a plantel hoy; confirmó horario y entregó teléfono actualizado…"
+                placeholder={
+                  isClosed
+                    ? 'Ej. El alumno volvió a reportar incidencia o requiere nuevo contacto de Postventa…'
+                    : task
+                      ? 'Ej. Ya quedó atendido en plantel y podemos cerrar el aviso, o agrega nueva información…'
+                      : 'Ej. El alumno acudió presencialmente a plantel hoy; confirmó horario y entregó teléfono actualizado…'
+                }
                 className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal text-[#13283d]"
               />
             </label>
@@ -1324,7 +1423,7 @@ export function AppModals({
     );
   }
 
-  // 6. POSTVENTA TASK MODAL (V0.8: Team Leader scoped reassignment + public/internal reply + PV status update + conflict banner)
+  // 6. POSTVENTA TASK MODAL (V0.8+: Team Leader scoped reassignment + public/internal reply + PV status update + Cerrar aviso + archive banner)
   if (modal.type === 'task') {
     const task = state.teamTasks[modal.opp];
     if (!task) return null;
@@ -1345,51 +1444,78 @@ export function AppModals({
     const assignableRoster = isTeamLeader ? tlScope?.members || [] : roster;
     const hasRemoteConflict = task.revision !== modal.openedRevision;
     const currentPvStatus = rec ? getPvStatus(rec, state.pvDemoContact) : '';
+    const isClosed = isTaskClosed(task);
+    const hasPriorCampusReply = task.history.some(
+      (h) =>
+        !h.internal &&
+        (h.kind === 'Respuesta a campus' || h.kind === 'Respuesta de Postventa'),
+    );
+
+    const submitTaskSave = (overrideState?: TeamTaskState) => {
+      const targetState = overrideState ?? taskState;
+      if (
+        targetState === 'Resuelta' &&
+        task.state !== 'Resuelta' &&
+        (!taskReply.trim() || taskReplyInternal)
+      ) {
+        onToast('Para marcar como Resuelta escribe una respuesta visible para el campus');
+        return;
+      }
+      if (
+        targetState === 'Cerrada' &&
+        !isClosed &&
+        !hasPriorCampusReply &&
+        (!taskReply.trim() || taskReplyInternal)
+      ) {
+        onToast(
+          'Para cerrar sin respuesta previa, escribe un resumen visible para el campus',
+        );
+        return;
+      }
+      if (
+        taskOwner !== task.owner &&
+        !canReassignTask(role, teamAdvisor, taskOwner, state.teams, state.teamUsers)
+      ) {
+        onToast('No tienes permiso para asignar este caso fuera de tu equipo');
+        return;
+      }
+      const changedPv =
+        taskPvStatus && taskPvStatus !== currentPvStatus
+          ? (taskPvStatus as PostventaStatus)
+          : undefined;
+      onSaveTask(
+        task.opp,
+        taskOwner,
+        targetState,
+        taskReply.trim(),
+        taskReplyInternal,
+        changedPv,
+      );
+    };
 
     return (
       <Modal
         open
-        title={`${task.folio} · Gestión Postventa`}
+        title={`${task.folio} · ${isClosed ? 'Histórico Postventa' : 'Gestión Postventa'}`}
         onClose={onClose}
         maxWidth="max-w-[660px]"
         footer={
           canEdit ? (
             <>
-              <Button onClick={onClose}>Cerrar</Button>
+              <Button onClick={onClose}>Salir</Button>
+              {!isClosed && (
+                <Button
+                  variant="yes"
+                  disabled={hasRemoteConflict}
+                  onClick={() => submitTaskSave('Cerrada')}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Cerrar aviso
+                </Button>
+              )}
               <Button
                 variant="primary"
                 disabled={hasRemoteConflict}
-                onClick={() => {
-                  if (
-                    taskState === 'Resuelta' &&
-                    task.state !== 'Resuelta' &&
-                    (!taskReply.trim() || taskReplyInternal)
-                  ) {
-                    onToast(
-                      'Para marcar como Resuelta escribe una respuesta visible para el campus',
-                    );
-                    return;
-                  }
-                  if (
-                    taskOwner !== task.owner &&
-                    !canReassignTask(role, teamAdvisor, taskOwner, state.teams, state.teamUsers)
-                  ) {
-                    onToast('No tienes permiso para asignar este caso fuera de tu equipo');
-                    return;
-                  }
-                  const changedPv =
-                    taskPvStatus && taskPvStatus !== currentPvStatus
-                      ? (taskPvStatus as PostventaStatus)
-                      : undefined;
-                  onSaveTask(
-                    task.opp,
-                    taskOwner,
-                    taskState,
-                    taskReply.trim(),
-                    taskReplyInternal,
-                    changedPv,
-                  );
-                }}
+                onClick={() => submitTaskSave()}
               >
                 Guardar cambios
               </Button>
@@ -1434,11 +1560,35 @@ export function AppModals({
           </small>
         </div>
 
+        {isClosed && (
+          <div className="mb-3 rounded-[9px] border border-[#cfdbe7] bg-[#f4f7fa] px-3.5 py-2.5 text-[12.5px] text-[#2c445c]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-[#13283d]">
+                <Archive className="h-4 w-4 text-[#355575]" />
+                Aviso cerrado y archivado en histórico
+              </span>
+              {task.closedAt && (
+                <span className="text-[11.5px] text-[#5f7286] tabular-nums">
+                  {formatDateMX(task.closedAt)}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-[12px] text-[#455a70]">
+              Cerrado por <b className="text-[#13283d]">{task.closedBy || 'Postventa'}</b>
+              {task.closeReason ? ` · ${task.closeReason}` : ''}
+            </div>
+          </div>
+        )}
+
         <ol className="utc-scroll mb-4 max-h-[30vh] list-none space-y-2 overflow-y-auto p-0">
           {task.history.map((h, i) => (
             <li
               key={`${h.at}-${i}`}
-              className="rounded-[8px] border border-[#e3ebf3] bg-[#fafcff] px-3 py-2 text-[12.5px]"
+              className={`rounded-[8px] border px-3 py-2 text-[12.5px] ${
+                h.kind === 'Cierre de aviso'
+                  ? 'border-[#cfdbe7] bg-[#f4f7fa]'
+                  : 'border-[#e3ebf3] bg-[#fafcff]'
+              }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1489,9 +1639,9 @@ export function AppModals({
                 onChange={(e) => setTaskState(e.target.value as TeamTaskState)}
                 className="rounded-[7px] border border-[#bdcbd8] bg-white px-3 py-2 text-[13px] font-normal"
               >
-                {(['Pendiente', 'En gestión', 'Resuelta'] as const).map((st) => (
+                {(['Pendiente', 'En gestión', 'Resuelta', 'Cerrada'] as const).map((st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {st === 'Cerrada' ? 'Cerrada (archivar en histórico)' : st}
                   </option>
                 ))}
               </select>
@@ -1539,7 +1689,7 @@ export function AppModals({
                 placeholder={
                   taskReplyInternal
                     ? 'Comentario interno para equipo o Supervisor…'
-                    : 'Explica la acción realizada o la confirmación que verá el Director…'
+                    : 'Explica la acción realizada, respuesta o motivo de cierre que verá el Director…'
                 }
                 className="w-full rounded-[7px] border border-[#bdcbd8] px-3 py-2 text-[13px] font-normal"
               />

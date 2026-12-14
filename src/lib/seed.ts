@@ -737,12 +737,19 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
   otherCampusesAdmitted.forEach((r, idx) => {
     const noticeMs = referenceDate.getTime() - (12 + idx) * 86400000;
     const contactMs = noticeMs + 18 * 3600000;
+    const closeMs = contactMs + 10 * 3600000;
     const admMs = contactMs + 28 * 3600000;
     r.initialPvStatus = 'Ilocalizable';
     r.contactAt = new Date(contactMs).toISOString();
     r.admittedAt = new Date(admMs).toISOString();
     r.pvUpdatedAt = new Date(contactMs).toISOString();
     const owner = INITIAL_TEAM_USERS[r.advisor.toLowerCase()] ? r.advisor : 'Asesor A';
+    const isSeedClosed = idx < 6;
+    const closedBy = idx % 2 === 0 ? `Director ${r.campus}` : owner;
+    const closeReason =
+      idx % 2 === 0
+        ? 'Confirmado en plantel y cerrado por Dirección.'
+        : 'Seguimiento concluido y cerrado por Postventa.';
     teamTasks[r.opp] = {
       opp: r.opp,
       folio: `PV-000${String(taskSeedSeq++).padStart(2, '0')}`,
@@ -751,10 +758,18 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
       campus: r.campus,
       owner,
       routingSource: r.advisor,
-      state: 'Resuelta',
+      state: isSeedClosed ? 'Cerrada' : 'Resuelta',
       revision: 0,
       deliveryConfirmed: true,
       deliveryMode: 'remote',
+      ...(isSeedClosed
+        ? {
+            closedAt: new Date(closeMs).toISOString(),
+            closedBy,
+            closeReason,
+            closedCount: 1,
+          }
+        : {}),
       history: [
         {
           kind: 'Aviso desde campus',
@@ -768,6 +783,17 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
           actor: owner,
           at: new Date(contactMs).toISOString(),
         },
+        ...(isSeedClosed
+          ? [
+              {
+                kind: 'Cierre de aviso',
+                text: closeReason,
+                internal: false,
+                actor: closedBy,
+                at: new Date(closeMs).toISOString(),
+              },
+            ]
+          : []),
       ],
     };
   });

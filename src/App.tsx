@@ -43,6 +43,7 @@ import {
   IMPORT_LABELS,
   isEligibleForCapture,
   isPageAllowed,
+  nextTaskFolio,
   scheduleStatus,
   studentMatchesFilters,
   type CutDryRunResult,
@@ -707,6 +708,7 @@ export default function App() {
     const r = getScopedRecords(data.records, role).find((x) => x.opp === opp && !x.absent);
     if (!r || r.recompra) return false;
     const old = data.teamTasks[opp];
+    const wasClosed = old?.state === 'Cerrada';
     const isRemoteConfirmed = roomStatus === 'connected';
     const fields = {
       student: r.id,
@@ -727,13 +729,55 @@ export default function App() {
     };
     const rev = await commitRoom('task', { opp, fields, events: [event] });
     if (rev !== null) {
-      const folio = old ? old.folio : 'PV-' + String(rev).padStart(5, '0');
+      const folio = old ? old.folio : nextTaskFolio(data.teamTasks, rev);
       setModal(null);
       showToast(
-        isRemoteConfirmed
-          ? `Aviso enviado y recibido por Postventa · ${folio}`
-          : `Aviso guardado en este navegador · ${folio}`,
+        wasClosed
+          ? `Aviso reabierto y enviado a Postventa · ${folio}`
+          : isRemoteConfirmed
+            ? `Aviso enviado y recibido por Postventa · ${folio}`
+            : `Aviso guardado en este navegador · ${folio}`,
       );
+      return true;
+    }
+    return false;
+  };
+
+  const handleCloseNotice = async (opp: string, reason = ''): Promise<boolean> => {
+    const task = data.teamTasks[opp];
+    if (!task || task.state === 'Cerrada') return false;
+    if (role === 'operations' || role === 'banner') return false;
+    if (role === 'director') {
+      const r = getScopedRecords(data.records, role).find((x) => x.opp === opp);
+      if (!r) return false;
+    }
+    if (role === 'advisor' && task.owner !== teamAdvisor) return false;
+    const nowIso = new Date().toISOString();
+    const who = actorName(role, teamAdvisor);
+    const closeReason =
+      reason.trim() ||
+      (role === 'director'
+        ? 'Confirmado y cerrado por Dirección de plantel.'
+        : 'Seguimiento concluido y cerrado por Postventa.');
+    const fields: Record<string, unknown> = {
+      owner: task.owner,
+      state: 'Cerrada',
+      closedAt: nowIso,
+      closedBy: who,
+      closeReason,
+      closedCount: (task.closedCount ?? 0) + 1,
+    };
+    const event: TeamTaskEvent = {
+      kind: 'Cierre de aviso',
+      text: closeReason,
+      internal: false,
+      actor: who,
+      at: nowIso,
+    };
+    const rev = await commitRoom('task', { opp, fields, events: [event] });
+    if (rev !== null) {
+      setModal(null);
+      showToast(`Aviso cerrado y guardado en histórico · ${task.folio}`);
       return true;
     }
     return false;
@@ -760,6 +804,12 @@ export default function App() {
     const events: TeamTaskEvent[] = [];
     const nowIso = new Date().toISOString();
     const who = actorName(role, teamAdvisor);
+    const closingNow = nextState === 'Cerrada' && task.state !== 'Cerrada';
+    const reopeningNow = task.state === 'Cerrada' && nextState !== 'Cerrada';
+    const closeReason =
+      closingNow
+        ? (!internal && reply ? reply : 'Seguimiento concluido y cerrado por Postventa.')
+        : '';
 
     if (owner !== task.owner) {
       events.push({
@@ -770,24 +820,61 @@ export default function App() {
         at: nowIso,
       });
     }
-    if (nextState !== task.state) {
+    if (closingNow) {
+      if (reply && internal) {
+        events.push({
+          kind: 'Nota interna',
+          text: reply,
+          internal: true,
+          actor: who,
+          at: nowIso,
+        });
+      }
       events.push({
-        kind: 'Cambio de estado',
-        text: nextState,
+        kind: 'Cierre de aviso',
+        text: closeReason,
         internal: false,
         actor: who,
         at: nowIso,
       });
-    }
-    if (reply) {
+    } else if (reopeningNow) {
       events.push({
-        kind: internal ? 'Nota interna' : 'Respuesta a campus',
-        text: reply,
-        internal,
+        kind: 'Reapertura de aviso',
+        text: !internal && reply ? reply : `Reabierto en estado ${nextState}.`,
+        internal: false,
         actor: who,
         at: nowIso,
       });
+      if (reply && internal) {
+        events.push({
+          kind: 'Nota interna',
+          text: reply,
+          internal: true,
+          actor: who,
+          at: nowIso,
+        });
+      }
+    } else {
+      if (nextState !== task.state) {
+        events.push({
+          kind: 'Cambio de estado',
+          text: nextState,
+          internal: false,
+          actor: who,
+          at: nowIso,
+        });
+      }
+      if (reply) {
+        events.push({
+          kind: internal ? 'Nota interna' : 'Respuesta a campus',
+          text: reply,
+          internal,
+          actor: who,
+          at: nowIso,
+        });
+      }
     }
+
     if (!events.length && !nextPvStatus) {
       showToast('Sin cambios para guardar');
       return;
@@ -798,6 +885,14 @@ export default function App() {
         owner,
         state: nextState,
         ...(owner !== task.owner ? { routingSource: '' } : {}),
+        ...(closingNow
+          ? {
+              closedAt: nowIso,
+              closedBy: who,
+              closeReason,
+              closedCount: (task.closedCount ?? 0) + 1,
+            }
+          : {}),
       };
       const rev = await commitRoom('task', { opp, fields, events });
       if (rev === null) return;
@@ -813,7 +908,13 @@ export default function App() {
     }
 
     setModal(null);
-    showToast('Tarea actualizada');
+    showToast(
+      closingNow
+        ? `Aviso cerrado y guardado en histórico · ${task.folio}`
+        : reopeningNow
+          ? `Aviso reabierto · ${task.folio}`
+          : 'Tarea actualizada',
+    );
   };
 
   const handleUpdatePvStatus = async (opp: string, status: PostventaStatus) => {
@@ -1841,6 +1942,15 @@ export default function App() {
           firstSnapshot={data.firstSnapshot}
           firstSnapshotDate={data.firstSnapshotDate}
           fieldChanges={data.fieldChanges}
+          teamTasks={data.teamTasks}
+          onOpenPvCase={(opp) => {
+            if (role === 'director') {
+              setModal({ type: 'pvCase', opp });
+            } else {
+              const t = data.teamTasks[opp];
+              if (t) setModal({ type: 'task', opp, openedRevision: t.revision });
+            }
+          }}
           onReverseBatch={handleReverseBatch}
         />
       )}
@@ -1884,6 +1994,7 @@ export default function App() {
         onApplyBulk={handleApplyBulk}
         onSaveStudentNote={handleSaveStudentNote}
         onSendCampusNotice={handleSendCampusNotice}
+        onCloseNotice={handleCloseNotice}
         onOpenTaskFromCase={(opp) => {
           const t = data.teamTasks[opp];
           setPage('board');

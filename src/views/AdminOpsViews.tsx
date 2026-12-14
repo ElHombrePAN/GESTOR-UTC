@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Archive,
   CalendarPlus,
   Database,
   Download,
@@ -20,7 +21,7 @@ import {
   StatusBadge,
 } from '../components/ui.tsx';
 import { estimateLocalStorageBudget } from '../lib/api.ts';
-import { fmt, pct, rate1 } from '../lib/domain.ts';
+import { fmt, isTaskClosed, pct, rate1, visibleClosedBy } from '../lib/domain.ts';
 import { DIRECTOR_CAMPUS, formatDateMX, formatDayMX } from '../lib/seed.ts';
 import type {
   AttendanceBatch,
@@ -37,6 +38,7 @@ import type {
   PageId,
   RoleId,
   StudentRecord,
+  TeamTask,
   ZoneName,
 } from '../lib/types.ts';
 
@@ -333,6 +335,8 @@ export function HistoryView({
   firstSnapshot,
   firstSnapshotDate,
   fieldChanges,
+  teamTasks = {},
+  onOpenPvCase,
   onReverseBatch,
 }: {
   role: RoleId;
@@ -342,11 +346,16 @@ export function HistoryView({
   firstSnapshot: CutSnapshot;
   firstSnapshotDate: string;
   fieldChanges: FieldChangeEntry[];
+  teamTasks?: Record<string, TeamTask>;
+  onOpenPvCase?: (opp: string) => void;
   onReverseBatch: (batchId: string) => void;
 }) {
   const visibleLogs = logs.filter(
     (l) => role !== 'director' || l.campus === DIRECTOR_CAMPUS,
   );
+  const closedNotices = Object.values(teamTasks)
+    .filter((t) => isTaskClosed(t) && (role !== 'director' || t.campus === DIRECTOR_CAMPUS))
+    .sort((a, b) => (b.closedAt || '').localeCompare(a.closedAt || ''));
 
   const snapshots = [
     { id: 'Base inicial', date: firstSnapshotDate, snapshot: firstSnapshot },
@@ -447,6 +456,79 @@ export function HistoryView({
         ) : (
           <div className="py-8 text-center text-[13px] text-[#5f7286]">
             Todavía no hay movimientos. Registra una asistencia para probar la auditoría.
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        title="Histórico de avisos a Postventa cerrados"
+        subtitle={`${closedNotices.length} ${closedNotices.length === 1 ? 'aviso cerrado' : 'avisos cerrados'} · ya no suman en indicadores activos`}
+      >
+        {closedNotices.length > 0 ? (
+          <div className="utc-scroll overflow-x-auto">
+            <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+              <thead>
+                <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Folio</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    Alumno / Matrícula
+                  </th>
+                  {role !== 'director' && (
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Campus</th>
+                  )}
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Cerrado por</th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    Fecha cierre
+                  </th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Motivo</th>
+                  {onOpenPvCase && (
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right">Detalle</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {closedNotices.map((t) => (
+                  <tr key={t.opp} className="hover:bg-[#f7faff]">
+                    <td className="border-b border-[#edf1f5] px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-semibold text-[#355575]">{t.folio}</span>
+                        <StatusBadge value="Cerrada" />
+                      </div>
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2">
+                      <div className="font-semibold text-[#13283d]">{t.name}</div>
+                      <div className="font-mono text-[11px] text-[#5f7286]">{t.student}</div>
+                    </td>
+                    {role !== 'director' && (
+                      <td className="border-b border-[#edf1f5] px-3 py-2">{t.campus}</td>
+                    )}
+                    <td className="border-b border-[#edf1f5] px-3 py-2 font-medium text-[#13283d]">
+                      {visibleClosedBy(t, role)}
+                    </td>
+                    <td className="border-b border-[#edf1f5] px-3 py-2 tabular-nums text-[#5f7286]">
+                      {t.closedAt ? formatDateMX(t.closedAt) : '—'}
+                    </td>
+                    <td
+                      className="max-w-[280px] truncate border-b border-[#edf1f5] px-3 py-2 text-[#455a70]"
+                      title={t.closeReason || ''}
+                    >
+                      {t.closeReason || 'Cierre registrado'}
+                    </td>
+                    {onOpenPvCase && (
+                      <td className="border-b border-[#edf1f5] px-3 py-2 text-right">
+                        <Button size="sm" onClick={() => onOpenPvCase(t.opp)}>
+                          <Archive className="h-3.5 w-3.5" /> Ver historial
+                        </Button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="py-6 text-center text-[13px] text-[#5f7286]">
+            Aún no hay avisos cerrados en este alcance. Al cerrar un aviso desde Avance postventa o Tablero de Postventa aparecerá aquí.
           </div>
         )}
       </Panel>

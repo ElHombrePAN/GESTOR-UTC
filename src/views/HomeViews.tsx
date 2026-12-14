@@ -43,6 +43,7 @@ import {
   getAttendanceVal,
   getPvStatus,
   isEligibleForCapture,
+  isTaskPendingNotice,
   isPendingTicket,
   officialSourceLabel,
   pct,
@@ -154,9 +155,9 @@ export function SourceMetricStrip({
         onClick={() => onRouteAttendance('Sí', 'bio')}
       />
       <MetricCard
-        label="Asistencia consolidada*"
+        label="Asistencia consolidada"
         value={pct(consYes, rows.length)}
-        hint={`${fmt(consYes)} alumnos`}
+        hint={`${fmt(consYes)} alumnos · Dir. o Bio`}
         tone="green"
         onClick={() => onRouteAttendance('Sí', 'consolidada')}
       />
@@ -653,10 +654,7 @@ export function DirectorHomeView({
   const actionablePvCount = rows.filter((r) =>
     ACTIONABLE_PV_SET.has(getPvStatus(r, pvDemoContact)),
   ).length;
-  const pendingNotices = rows.filter((r) => {
-    const t = teamTasks[r.opp];
-    return t && t.state !== 'Resuelta';
-  }).length;
+  const pendingNotices = rows.filter((r) => isTaskPendingNotice(teamTasks[r.opp])).length;
 
   const dirYes = sourceYesCount(rows, ev, 'director');
   const bioYes = sourceYesCount(rows, ev, 'bio');
