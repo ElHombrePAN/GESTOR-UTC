@@ -6,11 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppModals, type ActiveModal } from './components/AppModals.tsx';
 import { Layout } from './components/Layout.tsx';
-import {
-  GuidedDemoBar,
-  ReturnContextBanner,
-  type GuidedStepDef,
-} from './components/ui.tsx';
+import { ReturnContextBanner } from './components/ui.tsx';
 import {
   downloadCsvFile,
   fetchRoomEvents,
@@ -35,7 +31,6 @@ import {
   defaultPageForRole,
   EMPTY_FILTERS,
   EMPTY_TICKET_FILTERS,
-  findPracticeCaseRecord,
   findStudentByKey,
   formatRecompraLabel,
   formatTermsAcceptedLabel,
@@ -129,9 +124,6 @@ export default function App() {
   const [teamAdvisor, setTeamAdvisor] = useState('');
   const [page, setPage] = useState<PageId>('home');
   const [navOrigin, setNavOrigin] = useState<NavigationOrigin | null>(null);
-
-  // Guided demo walkthrough ("Probar este caso" — V0.8 item 5)
-  const [guidedStep, setGuidedStep] = useState<number | null>(null);
 
   // Chunked cut progress & retry state (V0.8 item 4)
   const [cutProgress, setCutProgress] = useState<ChunkedCutProgress | null>(null);
@@ -292,10 +284,6 @@ export default function App() {
 
   const roster = useMemo(() => getRoster(data.teamUsers), [data.teamUsers]);
   const teamLeaders = useMemo(() => getTeamLeaders(data.teamUsers), [data.teamUsers]);
-  const practiceRecord = useMemo(
-    () => findPracticeCaseRecord(data.records, data.pvDemoContact),
-    [data.records, data.pvDemoContact],
-  );
 
   // Switch between reproducible small pilot baseline (21 campuses, Ecatepec 58 NI) and 90-day 15,000-record dataset
   const handleDatasetModeChange = useCallback(
@@ -581,9 +569,6 @@ export default function App() {
     };
     const rev = await commitRoom('attendance', { logs: [log], batch: null, reverse: null });
     if (rev !== null) {
-      if (practiceRecord && r.opp === practiceRecord.opp && val === 'Sí' && guidedStep === 1) {
-        setGuidedStep(2);
-      }
       showToast(`Asistencia guardada · ${r.id} (${r.opp.slice(-6)})`);
     }
   };
@@ -743,13 +728,6 @@ export default function App() {
     const rev = await commitRoom('task', { opp, fields, events: [event] });
     if (rev !== null) {
       const folio = old ? old.folio : 'PV-' + String(rev).padStart(5, '0');
-      if (
-        practiceRecord &&
-        opp === practiceRecord.opp &&
-        (guidedStep === 1 || guidedStep === 2)
-      ) {
-        setGuidedStep(3);
-      }
       setModal(null);
       showToast(
         isRemoteConfirmed
@@ -834,9 +812,6 @@ export default function App() {
       });
     }
 
-    if (practiceRecord && opp === practiceRecord.opp && reply && !internal && guidedStep === 3) {
-      setGuidedStep(4);
-    }
     setModal(null);
     showToast('Tarea actualizada');
   };
@@ -1216,91 +1191,6 @@ export default function App() {
     }
   };
 
-  // Guided demo walkthrough ("Probar este caso") — skippable, resets ONLY practice case
-  const handleResetPracticeCase = async () => {
-    if (!practiceRecord) return;
-    const rev = await commitRoom('scenario', {
-      op: 'resetPractice',
-      opp: practiceRecord.opp,
-    });
-    if (rev !== null) {
-      setRole('director');
-      setTeamAdvisor('');
-      setPage('home');
-      setGuidedStep(1);
-      setModal(null);
-      showToast(`Caso práctico reiniciado (${practiceRecord.id}) sin afectar el resto de la sala`);
-    }
-  };
-
-  const guidedStepDef: GuidedStepDef | null = useMemo(() => {
-    if (guidedStep === null || !practiceRecord) return null;
-    const opp = practiceRecord.opp;
-    const task = data.teamTasks[opp];
-    if (guidedStep === 1) {
-      return {
-        step: 1,
-        total: 4,
-        title: `Director · Confirmar alumno en campus (${practiceRecord.id})`,
-        description:
-          'Este alumno figura como Ilocalizable en Postventa pero ya registró evidencia de asistencia. Abre su expediente o marca asistencia Sí para confirmarlo.',
-        ctaLabel: 'Confirmar asistencia Sí',
-        onCta: async () => {
-          await handleMarkStudent(opp, 'Sí', false);
-          setGuidedStep(2);
-        },
-      };
-    }
-    if (guidedStep === 2) {
-      return {
-        step: 2,
-        total: 4,
-        title: 'Director · Avisar a Postventa sin alterar su estatus',
-        description:
-          'Envía un aviso al equipo de Postventa indicando que el alumno sí está en campus. El estatus oficial de Postventa se mantiene intacto hasta que Postventa lo valide.',
-        ctaLabel: 'Abrir aviso a Postventa',
-        onCta: () => {
-          setModal({ type: 'pvCase', opp });
-        },
-      };
-    }
-    if (guidedStep === 3) {
-      return {
-        step: 3,
-        total: 4,
-        title: 'Postventa · Gestionar y responder al campus',
-        description:
-          'Cambia al perfil de Asesor A (o Team Leader) en Demo completa para responder al campus y opcionalmente agregar una nota interna.',
-        ctaLabel: 'Ir a Asesor A y abrir tarea',
-        onCta: () => {
-          setEdition('completo');
-          setRole('advisor');
-          setTeamAdvisor('Asesor A');
-          setPage('board');
-          if (task) {
-            setModal({ type: 'task', opp, openedRevision: task.revision });
-          } else {
-            showToast('Primero envía el aviso en el paso 2 para generar el folio PV');
-          }
-        },
-      };
-    }
-    return {
-      step: 4,
-      total: 4,
-      title: 'Director y Operaciones · Verificar privacidad y avance en vivo',
-      description:
-        'Regresa como Director para consultar la respuesta pública (sin ver nombre del asesor ni notas internas), o cambia a Operaciones para revisar la proyección sin ruido de Postventa.',
-      ctaLabel: 'Ver respuesta como Director',
-      onCta: () => {
-        setRole('director');
-        setTeamAdvisor('');
-        setPage('home');
-        setModal({ type: 'pvCase', opp });
-      },
-    };
-  }, [guidedStep, practiceRecord, data.teamTasks]);
-
   // CSV Export helpers (V0.8: include Oportunidad, NEVER leak Asesor for Director/Operations)
   const exportCurrentStudents = () => {
     const includeAdvisor = canSeeAdvisorIdentity(role);
@@ -1534,15 +1424,6 @@ export default function App() {
       onToggleMobileMenu={setMobileMenuOpen}
       onShareRoom={handleShareRoom}
     >
-      {guidedStepDef && (
-        <GuidedDemoBar
-          current={guidedStepDef}
-          onNext={() => setGuidedStep((s) => (s !== null ? Math.min(4, s + 1) : null))}
-          onSkip={() => setGuidedStep(null)}
-          onResetCase={handleResetPracticeCase}
-        />
-      )}
-
       {navOrigin && activePage !== navOrigin.fromPage && (
         <ReturnContextBanner
           originLabel={navOrigin.label}
@@ -1600,13 +1481,6 @@ export default function App() {
             setPvPage(0);
             setPage('postventa');
             window.scrollTo(0, 0);
-          }}
-          onOpenPvCase={(opp) => setModal({ type: 'pvCase', opp })}
-          onStartGuidedCase={() => {
-            setGuidedStep(1);
-            if (practiceRecord) {
-              setModal({ type: 'student', id: practiceRecord.opp });
-            }
           }}
           onOpenDocuments={(preset) => {
             setNavOrigin({

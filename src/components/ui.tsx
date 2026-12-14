@@ -210,69 +210,6 @@ export function ReturnContextBanner({
   );
 }
 
-export interface GuidedStepDef {
-  step: number;
-  total: number;
-  title: string;
-  description: string;
-  ctaLabel?: string;
-  onCta?: () => void;
-}
-
-export function GuidedDemoBar({
-  current,
-  onNext,
-  onSkip,
-  onResetCase,
-}: {
-  current: GuidedStepDef;
-  onNext: () => void;
-  onSkip: () => void;
-  onResetCase: () => void;
-}) {
-  return (
-    <div
-      role="region"
-      aria-label="Recorrido guiado de caso práctico"
-      className="mb-4 flex flex-col gap-2.5 rounded-[11px] border border-[#9ec2ec] bg-[#eef5fe] px-4 py-3 text-[#13283d] shadow-[0_2px_10px_rgba(23,100,206,0.08)] sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-[5px] bg-[#1764ce] px-2 py-0.5 text-[10.5px] font-bold tracking-[0.04em] text-white tabular-nums">
-            PASO {current.step} DE {current.total}
-          </span>
-          <strong className="text-[13.5px] font-bold text-[#13283d]">{current.title}</strong>
-        </div>
-        <p className="mt-1 mb-0 text-[12.5px] leading-snug text-[#355575]">
-          {current.description}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-        {current.ctaLabel && current.onCta && (
-          <Button size="sm" variant="primary" onClick={current.onCta}>
-            {current.ctaLabel}
-          </Button>
-        )}
-        {current.step < current.total ? (
-          <Button size="sm" onClick={onNext}>
-            Siguiente paso
-          </Button>
-        ) : (
-          <Button size="sm" variant="primary" onClick={onSkip}>
-            Finalizar guía
-          </Button>
-        )}
-        <Button size="sm" onClick={onResetCase} title="Restaura solo el caso de práctica sin borrar el resto de la sala">
-          Reiniciar caso
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onSkip}>
-          Omitir
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function SegmentedControl<T extends string>({
   options,
   value,

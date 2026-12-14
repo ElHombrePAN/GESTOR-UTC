@@ -10,15 +10,12 @@ import {
   FileCheck2,
   FilePlus2,
   Headphones,
-  Play,
   Repeat,
   RotateCcw,
   Search,
-  Send,
   Ticket as TicketIcon,
   TrendingUp,
   Upload,
-  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -31,7 +28,6 @@ import { FilterDrawer } from '../components/FilterDrawer.tsx';
 import {
   Button,
   MetricCard,
-  NoticeBox,
   PageHeader,
   Panel,
   SegmentedControl,
@@ -43,7 +39,6 @@ import {
   computeCounts,
   computeDailyEvolutionAndProjection,
   computeDocumentSummary,
-  findCampusPresenceMatches,
   fmt,
   getAttendanceVal,
   getPvStatus,
@@ -57,7 +52,7 @@ import {
   summarizeCampusEventWindow,
   ticketResponsibility,
 } from '../lib/domain.ts';
-import { DIRECTOR_CAMPUS, formatDateMX } from '../lib/seed.ts';
+import { DIRECTOR_CAMPUS } from '../lib/seed.ts';
 import type {
   AttendanceQuickFilter,
   AttendanceSource,
@@ -608,8 +603,6 @@ export function DirectorHomeView({
   onOpenBulk,
   onOpenDates,
   onOpenPostventa,
-  onOpenPvCase,
-  onStartGuidedCase,
   onOpenDocuments,
   onOpenRecompra,
   onOpenStudent,
@@ -641,8 +634,6 @@ export function DirectorHomeView({
   onOpenBulk: () => void;
   onOpenDates: () => void;
   onOpenPostventa: (status?: string, pendingOnly?: boolean) => void;
-  onOpenPvCase?: (opp: string) => void;
-  onStartGuidedCase?: () => void;
   onOpenDocuments: (preset?: { doc?: DocumentStatus | 'Todos'; terms?: TermsFilter }) => void;
   onOpenRecompra: () => void;
   onOpenStudent: (oppOrId: string) => void;
@@ -673,10 +664,6 @@ export function DirectorHomeView({
   const missDir = rows.filter((r) => compareAttendance(r, ev) === 'Falta director').length;
 
   const docSummary = useMemo(() => computeDocumentSummary(rows), [rows]);
-  const campusPresenceAlerts = useMemo(
-    () => findCampusPresenceMatches(rows, ev, pvDemoContact, teamTasks),
-    [rows, ev, pvDemoContact, teamTasks],
-  );
   const cutLbl = activeCutLabel(cutHistory);
 
   const openTickets = useMemo(() => tickets.filter(isPendingTicket), [tickets]);
@@ -1067,96 +1054,6 @@ export function DirectorHomeView({
         </button>
       </section>
 
-      {/* 3b. Scenario V0.8: "El alumno sí está en campus" (Asistió y requiere seguimiento) */}
-      {campusPresenceAlerts.length > 0 && (
-        <section
-          aria-label="Asistió y requiere seguimiento"
-          className="mb-4 rounded-[12px] border border-[#e8c682] bg-[#fffaf0] p-4 shadow-[0_2px_10px_rgba(181,109,18,0.07)]"
-        >
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#fff0cf] px-2 py-0.5 text-[11px] font-bold text-[#92600d]">
-                  <UserCheck className="h-3.5 w-3.5" /> Asistió y requiere seguimiento · {fmt(campusPresenceAlerts.length)}
-                </span>
-                <span className="text-[11.5px] text-[#7c5a21]">
-                  Asistencia positiva en campus con estatus Postventa Ilocalizable o En riesgo de baja
-                </span>
-              </div>
-              <p className="mt-1 mb-0 text-[12px] text-[#5f4d2e]">
-                Confirma la asistencia y avisa a Postventa; el estatus oficial de Postventa se conserva hasta que el asesor lo valide.
-              </p>
-            </div>
-            {onStartGuidedCase && (
-              <Button size="sm" variant="primary" onClick={onStartGuidedCase}>
-                <Play className="h-3.5 w-3.5" /> Probar este caso
-              </Button>
-            )}
-          </div>
-
-          <div className="grid gap-2">
-            {campusPresenceAlerts.slice(0, 4).map((al) => {
-              const r = al.record;
-              const task = teamTasks[r.opp];
-              const eligible = isEligibleForCapture(calendarRules, r, ev, 'director');
-              return (
-                <div
-                  key={r.opp}
-                  className="flex flex-col justify-between gap-2.5 rounded-[9px] border border-[#ecd9b2] bg-white px-3.5 py-2.5 sm:flex-row sm:items-center"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenStudent(r.opp)}
-                        className="font-mono text-[12px] font-bold text-[#1764ce] hover:underline"
-                      >
-                        {r.id}
-                      </button>
-                      <strong className="text-[13px] font-bold text-[#13283d]">{r.name}</strong>
-                      <span className="rounded-[4px] bg-[#fff4dd] px-1.5 py-0.5 text-[11px] font-semibold text-[#92600d]">
-                        Postventa: {al.pvStatus}
-                      </span>
-                      {task && (
-                        <span className="font-mono text-[11px] font-semibold text-[#1764ce]">
-                          {task.folio} · {task.state}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-[#52657b]">
-                      <span>
-                        Director: <b>{al.directorAtt}</b>
-                        {al.directorAt ? ` (${formatDateMX(al.directorAt)})` : ''}
-                      </span>
-                      <span>
-                        Biométrico: <b>{al.bioAtt}</b>
-                        {al.bioAt ? ` (${formatDateMX(al.bioAt)})` : ''}
-                      </span>
-                      <span className="font-mono text-[10.5px] text-[#6d8094]">Opp: {r.opp}</span>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap shrink-0 items-center gap-1.5">
-                    {eligible && al.directorAtt !== 'Sí' && (
-                      <Button size="sm" variant="yes" onClick={() => onMarkStudent(r.opp, 'Sí')}>
-                        <Check className="h-3.5 w-3.5" /> Confirmar asistencia Sí
-                      </Button>
-                    )}
-                    {onOpenPvCase && (
-                      <Button size="sm" variant="primary" onClick={() => onOpenPvCase(r.opp)}>
-                        <Send className="h-3.5 w-3.5" /> {task ? 'Ver aviso' : 'Avisar a Postventa'}
-                      </Button>
-                    )}
-                    <Button size="sm" onClick={() => onOpenStudent(r.opp)}>
-                      Ver ficha
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
       {/* 4. Actionable Daily Triage Strip: Tu lista de pendientes hoy */}
       <Panel
         title="Tu lista de pendientes hoy"
@@ -1323,10 +1220,6 @@ export function DirectorHomeView({
           />
         </Panel>
       </div>
-
-      <NoticeBox>
-        Datos ficticios de demostración. La fuente biométrica es de solo lectura para directores.
-      </NoticeBox>
     </div>
   );
 }
@@ -1912,10 +1805,6 @@ export function ExecutiveHomeView({
           }
         />
       </Panel>
-
-      <NoticeBox>
-        Datos simulados · {campuses.length} campus de muestra · los indicadores se recalculan en tiempo real al cambiar filtros o evento.
-      </NoticeBox>
     </div>
   );
 }
