@@ -62,6 +62,7 @@ import type {
   CalendarRule,
   CatalogStore,
   DatasetMode,
+  DirectorContactStatus,
   DocumentStatus,
   EditionMode,
   Filters,
@@ -928,6 +929,22 @@ export default function App() {
     if (rev !== null) showToast(`Estatus Postventa actualizado a ${status}`);
   };
 
+  const handleSetDirectorContact = async (opp: string, value: DirectorContactStatus) => {
+    if (role !== 'director' && role !== 'admin' && role !== 'supervisor') return;
+    const r = getScopedRecords(data.records, role).find((x) => x.opp === opp && !x.absent);
+    if (!r || r.recompra) return;
+    const rev = await commitRoom('settings', {
+      op: 'directorContact',
+      opp: r.opp,
+      value,
+      who: actorName(role, teamAdvisor),
+      at: new Date().toISOString(),
+    });
+    if (rev !== null) {
+      showToast(`Contacto Director: ${value}`);
+    }
+  };
+
   const handleCreateAdvisor = async (
     name: string,
     src: string,
@@ -1620,6 +1637,7 @@ export default function App() {
           campuses={data.campuses}
           goals={data.goals}
           cutHistory={data.cutHistory}
+          pvDemoContact={data.pvDemoContact}
           onEventChange={setEv}
           onFiltersChange={setFilters}
           onClearFilters={() => setFilters(EMPTY_FILTERS)}
@@ -1786,7 +1804,8 @@ export default function App() {
           }}
           onPageChange={setPvPage}
           onOpenStudent={(opp) => setModal({ type: 'student', id: opp })}
-          onOpenCase={(opp) => setModal({ type: 'pvCase', opp })}
+          onOpenCase={(opp, draftNote) => setModal({ type: 'pvCase', opp, draftNote })}
+          onSetDirectorContact={handleSetDirectorContact}
           tickets={data.tickets}
           onNewTicket={(opp) => setModal({ type: 'newTicket', studentId: opp })}
           onOpenTicket={(ticketId) => setModal({ type: 'ticket', id: ticketId })}
@@ -2003,6 +2022,7 @@ export default function App() {
         }}
         onSaveTask={handleSaveTask}
         onUpdatePvStatus={handleUpdatePvStatus}
+        onSetDirectorContact={handleSetDirectorContact}
         onCreateAdvisor={handleCreateAdvisor}
         onToggleAdvisor={handleToggleAdvisor}
         onCreateTicket={handleCreateTicket}

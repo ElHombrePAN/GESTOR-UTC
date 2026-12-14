@@ -24,6 +24,14 @@ export type PostventaStatus =
   | 'Baja'
   | 'Sin clasificar';
 
+export type DirectorContactStatus = 'Pendiente' | 'Localizado' | 'No localizado';
+export type DirectorContactDiagnosis =
+  | 'Coincide'
+  | 'Solo Postventa'
+  | 'Solo Director'
+  | 'Sin contacto'
+  | 'Pendiente Director';
+
 export type ZoneName = 'Norte' | 'Oriente' | 'Centro';
 
 export interface EventAttendance {
@@ -71,6 +79,8 @@ export interface StudentRecord {
   initialPvStatus?: PostventaStatus;
   pvUpdatedAt?: string;
   advisorChangedAt?: string;
+  directorContact?: DirectorContactStatus;
+  directorContactAt?: string;
 }
 
 export type RoleId =

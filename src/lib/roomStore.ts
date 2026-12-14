@@ -358,6 +358,14 @@ export function isValidRoomPayload(kind: RoomEventKind, body: unknown): boolean 
     if (b.op === 'pvStatus') {
       return isId(b.opp) && isName(b.status) && typeof b.at === 'string';
     }
+    if (b.op === 'directorContact') {
+      return (
+        isId(b.opp) &&
+        ['Pendiente', 'Localizado', 'No localizado'].includes(String(b.value)) &&
+        typeof b.at === 'string' &&
+        (b.who === undefined || isName(b.who))
+      );
+    }
     return false;
   }
 

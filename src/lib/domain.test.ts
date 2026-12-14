@@ -9,8 +9,10 @@ import {
   buildReverseCutPayload,
   canReassignTask,
   compareAttendance,
+  compareDirectorContact,
   computeCohortRecoveryFunnel,
   computeDailyEvolutionAndProjection,
+  computeDirectorContactSummary,
   computeDocumentSummary,
   computeNavBadges,
   computeZoneSummary,
@@ -24,6 +26,7 @@ import {
   formatRecompraLabel,
   formatTermsAcceptedLabel,
   getAttendanceVal,
+  getDirectorContact,
   getFilteredRecompraRecords,
   getFilteredRecords,
   getPvStatus,
@@ -32,6 +35,7 @@ import {
   IMPORT_FIELDS,
   isEligibleForCapture,
   isPageAllowed,
+  isPostventaLocated,
   isTaskActiveNotice,
   isTaskClosed,
   isTaskPendingNotice,
@@ -47,6 +51,7 @@ import {
   scheduleFor,
   scheduleStatus,
   studentMatchesFilters,
+  suggestedReconcileMessage,
   summarizeCampusEventWindow,
   ticketResponsibility,
   validateCutData,
@@ -1068,5 +1073,92 @@ test('computeZoneSummary aggregates all zones accurately for Operations summary 
   // Empty selection returns empty array safely
   assert.deepEqual(computeZoneSummary([], 'Inicio de clases', state.officialSource, state.goals, state.campuses), []);
 });
+
+test('Director pre-class contact tracking reconciles differences against Postventa without overwriting official Postventa status', () => {
+  const fixedDate = new Date('2026-12-10T12:00:00Z');
+  let state = createSeedState(fixedDate);
+  const ecaNi = getFilteredRecords(state.records, 'director', EMPTY_FILTERS);
+  const summary = computeDirectorContactSummary(ecaNi, state.pvDemoContact);
+
+  assert.equal(summary.total, 58);
+  assert.equal(summary.located + summary.notLocated + summary.pending, 58);
+  assert.ok(summary.onlyPostventa >= 1, 'Seed should expose Solo Postventa differences in Ecatepec');
+  assert.ok(summary.onlyDirector >= 1, 'Seed should expose Solo Director differences in Ecatepec');
+  assert.equal(summary.differences, summary.onlyPostventa + summary.onlyDirector);
+
+  // RoomStore validation accepts valid directorContact setting and rejects unknown values
+  const admittedRec = ecaNi.find((r) => isPostventaLocated(getPvStatus(r, state.pvDemoContact)))!;
+  const ilocRec = ecaNi.find((r) => getPvStatus(r, state.pvDemoContact) === 'Ilocalizable')!;
+  assert.equal(
+    isValidRoomPayload('settings', {
+      op: 'directorContact',
+      opp: admittedRec.opp,
+      value: 'No localizado',
+      who: 'Director Ecatepec',
+      at: fixedDate.toISOString(),
+    }),
+    true,
+  );
+  assert.equal(
+    isValidRoomPayload('settings', {
+      op: 'directorContact',
+      opp: admittedRec.opp,
+      value: 'Desconocido',
+      at: fixedDate.toISOString(),
+    }),
+    false,
+  );
+
+  // Marking a Postventa-validated/admitted student as No localizado produces 'Solo Postventa' difference without altering PV status
+  const pvBefore = getPvStatus(admittedRec, state.pvDemoContact);
+  state = applyRoomEvent(state, {
+    rev: 1,
+    kind: 'settings',
+    body: {
+      op: 'directorContact',
+      opp: admittedRec.opp,
+      value: 'No localizado',
+      who: 'Director Ecatepec',
+      at: '2026-12-10T13:00:00Z',
+    },
+  });
+  const updatedAdmitted = state.records.find((r) => r.opp === admittedRec.opp)!;
+  assert.equal(getDirectorContact(updatedAdmitted), 'No localizado');
+  assert.equal(getPvStatus(updatedAdmitted, state.pvDemoContact), pvBefore);
+  assert.equal(compareDirectorContact(updatedAdmitted, state.pvDemoContact), 'Solo Postventa');
+  assert.match(
+    suggestedReconcileMessage('Solo Postventa', pvBefore),
+    /no ha logrado localizarlo/i,
+  );
+
+  // Marking an Ilocalizable student as Localizado produces 'Solo Director' difference while keeping PV status 'Ilocalizable'
+  state = applyRoomEvent(state, {
+    rev: 2,
+    kind: 'settings',
+    body: {
+      op: 'directorContact',
+      opp: ilocRec.opp,
+      value: 'Localizado',
+      who: 'Director Ecatepec',
+      at: '2026-12-10T13:05:00Z',
+    },
+  });
+  const updatedIloc = state.records.find((r) => r.opp === ilocRec.opp)!;
+  assert.equal(getPvStatus(updatedIloc, state.pvDemoContact), 'Ilocalizable');
+  assert.equal(compareDirectorContact(updatedIloc, state.pvDemoContact), 'Solo Director');
+
+  // Zone summary includes Director vs Postventa contact rates
+  const opsRows = getFilteredRecords(state.records, 'operations', EMPTY_FILTERS);
+  const zones = computeZoneSummary(
+    opsRows,
+    'Inicio de clases',
+    state.officialSource,
+    state.goals,
+    state.campuses,
+    state.pvDemoContact,
+  );
+  assert.ok(zones.every((z) => z.pvLocatedRate > 0 && z.directorLocatedRate > 0));
+});
+
 
 

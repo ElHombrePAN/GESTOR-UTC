@@ -29,6 +29,8 @@ import type {
   CutRecord,
   CutSnapshot,
   DemoUser,
+  DirectorContactDiagnosis,
+  DirectorContactStatus,
   DocumentStatus,
   EditionMode,
   FilterKey,
@@ -404,6 +406,107 @@ export function visibleClosedBy(task: Pick<TeamTask, 'closedBy'>, role: RoleId):
   if (!actor) return '—';
   if (canSeeAdvisorIdentity(role)) return actor;
   return actor.startsWith('Director') ? actor : 'Postventa';
+}
+
+const PV_LOCATED_SET = new Set<PostventaStatus>(['Validado', 'Admitido', 'Contactado']);
+const PV_UNLOCATED_SET = new Set<PostventaStatus>([
+  'Ilocalizable',
+  'No contactado',
+  'En riesgo de baja',
+  'Seguimiento pendiente',
+]);
+
+export function getDirectorContact(r: Pick<StudentRecord, 'directorContact'>): DirectorContactStatus {
+  return r.directorContact || 'Pendiente';
+}
+
+export function isPostventaLocated(pvStatus: PostventaStatus): boolean {
+  return PV_LOCATED_SET.has(pvStatus);
+}
+
+export function compareDirectorContact(
+  r: StudentRecord,
+  pvDemoContact: Record<string, PostventaStatus>,
+): DirectorContactDiagnosis {
+  const dir = getDirectorContact(r);
+  if (dir === 'Pendiente') return 'Pendiente Director';
+  const pv = getPvStatus(r, pvDemoContact);
+  const pvLocated = PV_LOCATED_SET.has(pv);
+  const pvUnlocated = PV_UNLOCATED_SET.has(pv);
+
+  if (dir === 'Localizado') {
+    return pvUnlocated ? 'Solo Director' : 'Coincide';
+  }
+  // dir === 'No localizado'
+  return pvLocated ? 'Solo Postventa' : 'Sin contacto';
+}
+
+export interface DirectorContactSummary {
+  total: number;
+  located: number;
+  notLocated: number;
+  pending: number;
+  pvLocated: number;
+  onlyPostventa: number;
+  onlyDirector: number;
+  differences: number;
+  matched: number;
+  bothUnlocated: number;
+}
+
+export function computeDirectorContactSummary(
+  rows: StudentRecord[],
+  pvDemoContact: Record<string, PostventaStatus>,
+): DirectorContactSummary {
+  let located = 0;
+  let notLocated = 0;
+  let pending = 0;
+  let pvLocated = 0;
+  let onlyPostventa = 0;
+  let onlyDirector = 0;
+  let matched = 0;
+  let bothUnlocated = 0;
+
+  for (const r of rows) {
+    const dir = getDirectorContact(r);
+    if (dir === 'Localizado') located++;
+    else if (dir === 'No localizado') notLocated++;
+    else pending++;
+
+    if (isPostventaLocated(getPvStatus(r, pvDemoContact))) pvLocated++;
+
+    const diag = compareDirectorContact(r, pvDemoContact);
+    if (diag === 'Solo Postventa') onlyPostventa++;
+    else if (diag === 'Solo Director') onlyDirector++;
+    else if (diag === 'Coincide') matched++;
+    else if (diag === 'Sin contacto') bothUnlocated++;
+  }
+
+  return {
+    total: rows.length,
+    located,
+    notLocated,
+    pending,
+    pvLocated,
+    onlyPostventa,
+    onlyDirector,
+    differences: onlyPostventa + onlyDirector,
+    matched,
+    bothUnlocated,
+  };
+}
+
+export function suggestedReconcileMessage(
+  diag: DirectorContactDiagnosis,
+  pvStatus: PostventaStatus,
+): string {
+  if (diag === 'Solo Postventa') {
+    return `Postventa lo registra como ${pvStatus}, pero el plantel no ha logrado localizarlo. ¿Nos pueden compartir medio de contacto vigente o confirmar seguimiento?`;
+  }
+  if (diag === 'Solo Director') {
+    return `El plantel ya localizó al alumno (aparece como ${pvStatus} en Postventa). Favor de retomar contacto para validación/admisión.`;
+  }
+  return '';
 }
 
 export function nextTaskFolio(teamTasks: Record<string, TeamTask>, fallbackSeq = 1): string {
@@ -2093,6 +2196,11 @@ export interface ZoneSummaryRow {
   differences: number;
   targetNi: number;
   goalProgressRate: number;
+  pvLocated: number;
+  pvLocatedRate: number;
+  directorLocated: number;
+  directorLocatedRate: number;
+  contactDifferences: number;
 }
 
 export function computeZoneSummary(
@@ -2101,6 +2209,7 @@ export function computeZoneSummary(
   officialSource: OfficialSource,
   goals: CampusGoal[] = [],
   campuses: Array<[string, ZoneName]> = [],
+  pvDemoContact: Record<string, PostventaStatus> = {},
 ): ZoneSummaryRow[] {
   const groups = new Map<ZoneName, StudentRecord[]>();
   for (const r of rows) {
@@ -2124,6 +2233,7 @@ export function computeZoneSummary(
     const bio = sourceYesCount(list, ev, 'bio');
     const official = sourceYesCount(list, ev, officialSource);
     const differences = list.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
+    const contactSum = computeDirectorContactSummary(list, pvDemoContact);
     const presentCampuses = new Set(list.map((r) => r.campus));
     const targetNi = goals
       .filter((g) => presentCampuses.has(g.campus) || (presentCampuses.size === 0 && campusZoneMap.get(g.campus) === zone))
@@ -2149,6 +2259,11 @@ export function computeZoneSummary(
       differences,
       targetNi,
       goalProgressRate: targetNi > 0 ? rate1(list.length, targetNi) : 0,
+      pvLocated: contactSum.pvLocated,
+      pvLocatedRate: rate1(contactSum.pvLocated, list.length),
+      directorLocated: contactSum.located,
+      directorLocatedRate: rate1(contactSum.located, list.length),
+      contactDifferences: contactSum.differences,
     });
   }
 
@@ -2876,6 +2991,36 @@ export function applyRoomEvent(
               }
             : r,
         ),
+      };
+    }
+    if (b.op === 'directorContact') {
+      const opp = String(b.opp || '');
+      const value = String(b.value || 'Pendiente') as DirectorContactStatus;
+      const at = String(b.at || new Date().toISOString());
+      const who = String(b.who || 'Director');
+      const target = state.records.find((r) => r.opp === opp);
+      const prevVal = target?.directorContact || 'Pendiente';
+      return {
+        ...state,
+        records: state.records.map((r) =>
+          r.opp === opp
+            ? {
+                ...r,
+                directorContact: value,
+                directorContactAt: value === 'Pendiente' ? undefined : at,
+              }
+            : r,
+        ),
+        fieldChanges: target
+          ? [
+              {
+                date: at,
+                action: 'Contacto previo Director',
+                detail: `${target.id} (${target.campus}): ${prevVal} → ${value} · ${who}`,
+              },
+              ...state.fieldChanges,
+            ]
+          : state.fieldChanges,
       };
     }
   }

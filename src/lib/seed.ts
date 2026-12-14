@@ -5,6 +5,7 @@ import type {
   CalendarRule,
   CampusGoal,
   CatalogStore,
+  DirectorContactStatus,
   DocumentStatus,
   EventAttendance,
   PaymentStatus,
@@ -461,6 +462,70 @@ function enrichRecordsWithV08Details(
   }
 }
 
+function assignDeterministicDirectorContacts(
+  records: StudentRecord[],
+  pvDemoContact: Record<string, PostventaStatus>,
+  referenceDate: Date,
+  seedInit: number,
+): void {
+  let s = seedInit;
+  const rnd = () => {
+    s = (s * 16807) % 2147483647;
+    return s / 2147483647;
+  };
+  const nowMs = referenceDate.getTime();
+  let ecatepecSoloPvSeeded = 0;
+  let ecatepecSoloDirSeeded = 0;
+
+  for (const r of records) {
+    if (r.recompra) {
+      r.directorContact = 'Pendiente';
+      continue;
+    }
+    const pv = pvDemoContact[r.opp] || (r.status as PostventaStatus);
+    const pvLocated = pv === 'Admitido' || pv === 'Validado' || pv === 'Contactado';
+    const pvUnlocated =
+      pv === 'Ilocalizable' ||
+      pv === 'No contactado' ||
+      pv === 'En riesgo de baja' ||
+      pv === 'Seguimiento pendiente';
+    const roll = rnd();
+
+    let contact: DirectorContactStatus = 'Pendiente';
+    if (pvLocated) {
+      if (r.campus === DIRECTOR_CAMPUS && ecatepecSoloPvSeeded < 4 && roll < 0.14) {
+        contact = 'No localizado';
+        ecatepecSoloPvSeeded++;
+      } else if (roll < 0.72) {
+        contact = 'Localizado';
+      } else if (roll < 0.85) {
+        contact = 'No localizado';
+      } else {
+        contact = 'Pendiente';
+      }
+    } else if (pvUnlocated) {
+      if (r.campus === DIRECTOR_CAMPUS && ecatepecSoloDirSeeded < 2 && pv !== 'Ilocalizable') {
+        contact = 'Localizado';
+        ecatepecSoloDirSeeded++;
+      } else if (roll < 0.32) {
+        contact = 'Localizado';
+      } else if (roll < 0.68) {
+        contact = 'No localizado';
+      } else {
+        contact = 'Pendiente';
+      }
+    } else {
+      contact = roll < 0.4 ? 'Localizado' : roll < 0.65 ? 'No localizado' : 'Pendiente';
+    }
+
+    r.directorContact = contact;
+    if (contact !== 'Pendiente') {
+      const daysBack = 1 + Math.floor(rnd() * 9);
+      r.directorContactAt = new Date(nowMs - daysBack * 86400000).toISOString();
+    }
+  }
+}
+
 export function createSeedState(referenceDate: Date = new Date()): AppDataState {
   let seed = 82;
   const rnd = () => {
@@ -710,6 +775,7 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
 
   // Enrich all records with full 360° dates, benefits, automation attendance, timestamps, and cohort baseline
   enrichRecordsWithV08Details(records, events, pvDemoContact, referenceDate, 911);
+  assignDeterministicDirectorContacts(records, pvDemoContact, referenceDate, 1777);
 
   // Seed traceable Supervisor Cohort Recovery examples on non-Ecatepec campuses so the Cohort Funnel has real data
   // (Leaving Ecatepec's 58 NI records and practice case completely untouched!)
@@ -1290,6 +1356,7 @@ export function createScale90DayState(
     ecaPractice.att['Inicio de clases'] = { director: 'Pendiente', bio: 'Sí' };
   }
 
+  assignDeterministicDirectorContacts(records, pvDemoContact, referenceDate, 2777);
   const baseSeed = createSeedState(referenceDate);
   const activeNi = records.filter((r) => !r.absent && !r.recompra);
   const initialEv = 'Inicio de clases';

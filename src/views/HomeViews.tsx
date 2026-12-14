@@ -1235,6 +1235,7 @@ export function OperationsHomeView({
   campuses,
   goals = [],
   cutHistory = [],
+  pvDemoContact = {},
   onEventChange,
   onFiltersChange,
   onClearFilters,
@@ -1251,6 +1252,7 @@ export function OperationsHomeView({
   campuses: Array<[string, ZoneName]>;
   goals?: CampusGoal[];
   cutHistory?: CutRecord[];
+  pvDemoContact?: Record<string, PostventaStatus>;
   onEventChange: (e: string) => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
@@ -1258,7 +1260,9 @@ export function OperationsHomeView({
   onOpenRecompra: () => void;
   onExportCsv: () => void;
 }) {
-  const [zoneChartMode, setZoneChartMode] = useState<'attendance' | 'admission'>('attendance');
+  const [zoneChartMode, setZoneChartMode] = useState<'attendance' | 'admission' | 'contact'>(
+    'attendance',
+  );
   const cutLbl = activeCutLabel(cutHistory);
   const campusZoneLookup = useMemo(() => {
     const map = new Map<string, ZoneName>();
@@ -1291,8 +1295,8 @@ export function OperationsHomeView({
   const singleZone = filters.zone.length === 1 ? filters.zone[0] : '';
 
   const zoneSummaries = useMemo(
-    () => computeZoneSummary(rows, ev, officialSource, goals, campuses),
-    [rows, ev, officialSource, goals, campuses],
+    () => computeZoneSummary(rows, ev, officialSource, goals, campuses, pvDemoContact),
+    [rows, ev, officialSource, goals, campuses, pvDemoContact],
   );
 
   const handleToggleZone = (zone: ZoneName) => {
@@ -1308,7 +1312,9 @@ export function OperationsHomeView({
     values:
       zoneChartMode === 'attendance'
         ? [z.directorRate, z.bioRate]
-        : [z.combinedRate, z.admittedRate],
+        : zoneChartMode === 'admission'
+          ? [z.combinedRate, z.admittedRate]
+          : [z.pvLocatedRate, z.directorLocatedRate],
     onClick: () => handleToggleZone(z.zone),
   }));
 
@@ -1476,36 +1482,47 @@ export function OperationsHomeView({
         subtitle={
           singleZone
             ? `Mostrando Zona ${singleZone} · pulsa la zona o "Ver todas las zonas" para volver al comparativo completo.`
-            : `Comparativo operativo de ${ev} por zona · pulsa una zona en la gráfica o tabla para filtrar todo el tablero.`
+            : zoneChartMode === 'contact'
+              ? 'Conciliación previa al inicio: Localizado Postventa vs. Contacto Director por zona · pulsa una zona para filtrar.'
+              : `Comparativo operativo de ${ev} por zona · pulsa una zona en la gráfica o tabla para filtrar todo el tablero.`
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
               ariaLabel="Métrica de gráfica por zona"
               value={zoneChartMode}
-              onChange={(v) => setZoneChartMode(v === 'admission' ? 'admission' : 'attendance')}
+              onChange={(v) =>
+                setZoneChartMode(
+                  v === 'admission' ? 'admission' : v === 'contact' ? 'contact' : 'attendance',
+                )
+              }
               options={[
                 { value: 'attendance', label: 'Asistencia' },
                 { value: 'admission', label: 'Admisión' },
+                { value: 'contact', label: 'Contacto Dir.' },
               ]}
             />
           </div>
         }
       >
         {zoneSummaries.length > 0 ? (
-          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.05fr_1.35fr]">
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[0.95fr_1.45fr]">
             <div>
               <ColumnChart
                 rows={zoneColumns}
                 labels={
                   zoneChartMode === 'attendance'
                     ? ['Director (%)', 'Biométrico (%)']
-                    : ['Validados + admitidos (%)', 'Admitidos (%)']
+                    : zoneChartMode === 'admission'
+                      ? ['Validados + admitidos (%)', 'Admitidos (%)']
+                      : ['Localizado Postventa (%)', 'Localizado Director (%)']
                 }
                 colors={
                   zoneChartMode === 'attendance'
                     ? ['#1d65bd', '#14806e']
-                    : ['#2563eb', '#13835c']
+                    : zoneChartMode === 'admission'
+                      ? ['#2563eb', '#13835c']
+                      : ['#1d65bd', '#14806e']
                 }
                 max={100}
                 unit="%"
@@ -1516,22 +1533,38 @@ export function OperationsHomeView({
               <table className="w-full border-collapse text-[12.5px]">
                 <thead>
                   <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                    <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-left whitespace-nowrap">
                       Zona
                     </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                    <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
                       Base NI
                     </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
-                      V + A
-                    </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
-                      Asist. oficial
-                    </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
-                      Sin asist.
-                    </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                    {zoneChartMode === 'contact' ? (
+                      <>
+                        <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
+                          Loc. PV
+                        </th>
+                        <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
+                          Loc. Dir.
+                        </th>
+                        <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
+                          Dif. PV/Dir.
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
+                          V + A
+                        </th>
+                        <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
+                          Asist. oficial
+                        </th>
+                        <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
+                          Sin asist.
+                        </th>
+                      </>
+                    )}
+                    <th className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right whitespace-nowrap">
                       Avance meta
                     </th>
                   </tr>
@@ -1546,7 +1579,7 @@ export function OperationsHomeView({
                           isSelected ? 'bg-[#eff5fd]' : 'transition-colors hover:bg-[#f7faff]'
                         }
                       >
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
+                        <td className="border-b border-[#edf1f5] px-2.5 py-2.5 whitespace-nowrap">
                           <button
                             type="button"
                             aria-pressed={isSelected}
@@ -1567,33 +1600,67 @@ export function OperationsHomeView({
                             </div>
                           </button>
                         </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right font-semibold tabular-nums text-[#13283d] whitespace-nowrap">
+                        <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right font-semibold tabular-nums text-[#13283d] whitespace-nowrap">
                           {fmt(z.base)}
                         </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
-                          <div className="font-semibold text-[#13283d]">
-                            {z.combinedRate.toFixed(1)}%
-                          </div>
-                          <div className="text-[11px] text-[#5f7286]">
-                            Adm. {z.admittedRate.toFixed(1)}%
-                          </div>
-                        </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
-                          <div
-                            className={`font-bold ${
-                              z.officialRate >= 70 ? 'text-[#13835c]' : 'text-[#b56d12]'
-                            }`}
-                          >
-                            {z.officialRate.toFixed(1)}%
-                          </div>
-                          <div className="text-[11px] text-[#5f7286]">
-                            {fmt(z.official)} alumnos
-                          </div>
-                        </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right font-semibold tabular-nums text-[#b56d12] whitespace-nowrap">
-                          {fmt(z.missingOfficial)}
-                        </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                        {zoneChartMode === 'contact' ? (
+                          <>
+                            <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-[#13283d]">
+                                {z.pvLocatedRate.toFixed(1)}%
+                              </div>
+                              <div className="text-[11px] text-[#5f7286]">
+                                {fmt(z.pvLocated)} alumnos
+                              </div>
+                            </td>
+                            <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right tabular-nums whitespace-nowrap">
+                              <div
+                                className={`font-bold ${
+                                  z.directorLocatedRate >= 75 ? 'text-[#13835c]' : 'text-[#1d65bd]'
+                                }`}
+                              >
+                                {z.directorLocatedRate.toFixed(1)}%
+                              </div>
+                              <div className="text-[11px] text-[#5f7286]">
+                                {fmt(z.directorLocated)} alumnos
+                              </div>
+                            </td>
+                            <td
+                              className={`border-b border-[#edf1f5] px-2.5 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap ${
+                                z.contactDifferences > 0 ? 'text-[#a82c3c]' : 'text-[#13835c]'
+                              }`}
+                            >
+                              {fmt(z.contactDifferences)}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-[#13283d]">
+                                {z.combinedRate.toFixed(1)}%
+                              </div>
+                              <div className="text-[11px] text-[#5f7286]">
+                                Adm. {z.admittedRate.toFixed(1)}%
+                              </div>
+                            </td>
+                            <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right tabular-nums whitespace-nowrap">
+                              <div
+                                className={`font-bold ${
+                                  z.officialRate >= 70 ? 'text-[#13835c]' : 'text-[#b56d12]'
+                                }`}
+                              >
+                                {z.officialRate.toFixed(1)}%
+                              </div>
+                              <div className="text-[11px] text-[#5f7286]">
+                                {fmt(z.official)} alumnos
+                              </div>
+                            </td>
+                            <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right font-semibold tabular-nums text-[#b56d12] whitespace-nowrap">
+                              {fmt(z.missingOfficial)}
+                            </td>
+                          </>
+                        )}
+                        <td className="border-b border-[#edf1f5] px-2.5 py-2.5 text-right tabular-nums whitespace-nowrap">
                           <div className="font-semibold text-[#13283d]">
                             {z.targetNi > 0 ? `${z.goalProgressRate.toFixed(1)}%` : '—'}
                           </div>

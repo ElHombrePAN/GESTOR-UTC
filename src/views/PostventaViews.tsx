@@ -13,7 +13,10 @@ import {
 import { FilterDrawer } from '../components/FilterDrawer.tsx';
 import { Button, PageHeader, Panel, StatusBadge } from '../components/ui.tsx';
 import {
+  compareDirectorContact,
+  computeDirectorContactSummary,
   fmt,
+  getDirectorContact,
   getPvStatus,
   getTeamMembersForLeader,
   hasClosedNoticeHistory,
@@ -24,11 +27,13 @@ import {
   isTaskResolvedNotice,
   pct,
   PV_COMBINED,
+  suggestedReconcileMessage,
   ticketAgeLabel,
   visibleClosedBy,
 } from '../lib/domain.ts';
 import { DIRECTOR_CAMPUS, formatDateMX } from '../lib/seed.ts';
 import type {
+  DirectorContactStatus,
   Filters,
   PostventaStatus,
   RoleId,
@@ -106,6 +111,13 @@ const ACTIONABLE_STATUSES: ReadonlyArray<string> = [
 const PV_ACTIONABLE_FILTER = '__ACTIONABLE__';
 
 type NoticeFilter = 'all' | 'any' | 'pending' | 'resolved' | 'closed';
+type ContactMatchFilter =
+  | 'all'
+  | 'diff'
+  | 'only_pv'
+  | 'only_dir'
+  | 'pending_dir'
+  | 'matched';
 
 export function PostventaCampusView({
   role,
@@ -126,6 +138,7 @@ export function PostventaCampusView({
   onPageChange,
   onOpenStudent,
   onOpenCase,
+  onSetDirectorContact,
   onNewTicket,
   onOpenTicket,
 }: {
@@ -146,12 +159,14 @@ export function PostventaCampusView({
   onSelectStatus: (status: string, pending?: boolean) => void;
   onPageChange: (p: number) => void;
   onOpenStudent: (studentId: string) => void;
-  onOpenCase: (opp: string) => void;
+  onOpenCase: (opp: string, draftNote?: string) => void;
+  onSetDirectorContact?: (opp: string, value: DirectorContactStatus) => void;
   onNewTicket: (studentId: string) => void;
   onOpenTicket: (ticketId: string) => void;
 }) {
   const [pvQuery, setPvQuery] = useState('');
   const [noticeFilter, setNoticeFilter] = useState<NoticeFilter>('all');
+  const [contactFilter, setContactFilter] = useState<ContactMatchFilter>('all');
 
   const activeNoticeFilter: NoticeFilter = pvPending ? 'pending' : noticeFilter;
 
@@ -194,6 +209,11 @@ export function PostventaCampusView({
   const validated = countsByStatus.get('Validado') || 0;
   const combinedPctNum = scoped.length ? ((admitted + validated) * 100) / scoped.length : 0;
   const admittedPctNum = scoped.length ? (admitted * 100) / scoped.length : 0;
+  const contactSummary = computeDirectorContactSummary(scoped, pvDemoContact);
+  const dirLocatedPctNum = scoped.length ? (contactSummary.located * 100) / scoped.length : 0;
+  const canEditDirectorContact = Boolean(
+    onSetDirectorContact && (role === 'director' || role === 'admin' || role === 'supervisor'),
+  );
 
   const actionableTotal = ACTIONABLE_STATUSES.reduce(
     (sum, st) => sum + (countsByStatus.get(st) || 0),
@@ -237,12 +257,23 @@ export function PostventaCampusView({
     if (activeNoticeFilter === 'pending' && !needsReview(r)) return false;
     if (activeNoticeFilter === 'resolved' && !isResolvedNotice(r)) return false;
     if (activeNoticeFilter === 'closed' && !isClosedNotice(r)) return false;
+    if (contactFilter !== 'all') {
+      const diag = compareDirectorContact(r, pvDemoContact);
+      if (contactFilter === 'diff' && diag !== 'Solo Postventa' && diag !== 'Solo Director') {
+        return false;
+      }
+      if (contactFilter === 'only_pv' && diag !== 'Solo Postventa') return false;
+      if (contactFilter === 'only_dir' && diag !== 'Solo Director') return false;
+      if (contactFilter === 'pending_dir' && diag !== 'Pendiente Director') return false;
+      if (contactFilter === 'matched' && diag !== 'Coincide') return false;
+    }
     if (qNorm) {
       const task = teamTasks[r.opp];
       const openTicket = openBannerByOpp.get(r.opp) || openBannerByOpp.get(r.id);
+      const dirC = getDirectorContact(r);
       // Director never searches by advisor identity
-      return [r.name, r.id, r.opp, r.program, r.turn, st, task?.folio, openTicket?.id].some((v) =>
-        String(v || '').toLowerCase().includes(qNorm),
+      return [r.name, r.id, r.opp, r.program, r.turn, st, dirC, task?.folio, openTicket?.id].some(
+        (v) => String(v || '').toLowerCase().includes(qNorm),
       );
     }
     return true;
@@ -323,8 +354,21 @@ export function PostventaCampusView({
       ? 'Casos que requieren seguimiento'
       : pvSelected || 'Todos los alumnos';
 
+  const contactTitleSuffix =
+    contactFilter === 'diff'
+      ? ' · Diferencias PV vs. Director'
+      : contactFilter === 'only_pv'
+        ? ' · Solo Postventa localizó'
+        : contactFilter === 'only_dir'
+          ? ' · Solo Director localizó'
+          : contactFilter === 'pending_dir'
+            ? ' · Pendiente de captura Director'
+            : contactFilter === 'matched'
+              ? ' · Contacto coincide'
+              : '';
+
   const listTitle =
-    activeNoticeFilter === 'pending'
+    (activeNoticeFilter === 'pending'
       ? pvSelected
         ? `${statusTitle} · Avisos pendientes`
         : 'Avisos pendientes de Postventa'
@@ -340,9 +384,11 @@ export function PostventaCampusView({
             ? pvSelected
               ? `${statusTitle} · Histórico de avisos cerrados`
               : 'Histórico de avisos cerrados'
-            : statusTitle;
+            : statusTitle) + contactTitleSuffix;
 
-  const hasActiveFilter = Boolean(pvSelected || activeNoticeFilter !== 'all' || qNorm);
+  const hasActiveFilter = Boolean(
+    pvSelected || activeNoticeFilter !== 'all' || contactFilter !== 'all' || qNorm,
+  );
 
   return (
     <div>
@@ -458,6 +504,46 @@ export function PostventaCampusView({
               </small>
             </button>
           </div>
+
+          <div className="mt-3 border-t border-[#edf1f5] pt-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12px] font-semibold text-[#13283d]">
+                Localizados por Director
+              </span>
+              <strong className="text-[15px] font-extrabold tabular-nums text-[#13283d]">
+                {pct(contactSummary.located, scoped.length)}
+              </strong>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#e6edf5]">
+              <div
+                className="h-full rounded-full bg-[#1764ce] transition-all"
+                style={{ width: `${Math.min(100, dirLocatedPctNum)}%` }}
+              />
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11.5px] tabular-nums text-[#5f7286]">
+              <span>
+                {fmt(contactSummary.located)} de {fmt(scoped.length)} · {fmt(contactSummary.pending)} pend.
+              </span>
+              <button
+                type="button"
+                aria-pressed={contactFilter === 'diff'}
+                onClick={() => {
+                  const next = contactFilter === 'diff' ? 'all' : 'diff';
+                  setContactFilter(next);
+                  setNoticeFilter('all');
+                  onSelectStatus('', false);
+                  onPageChange(0);
+                }}
+                className={`font-semibold hover:underline ${
+                  contactSummary.differences > 0 ? 'text-[#b56d12]' : 'text-[#13705c]'
+                }`}
+              >
+                {contactSummary.differences > 0
+                  ? `${fmt(contactSummary.differences)} diferencias PV vs. Dir.`
+                  : 'Sin diferencias'}
+              </button>
+            </div>
+          </div>
         </section>
 
         {/* Right column: Full-width balanced Postventa status grid */}
@@ -533,6 +619,7 @@ export function PostventaCampusView({
               onClick={() => {
                 setPvQuery('');
                 setNoticeFilter('all');
+                setContactFilter('all');
                 onSelectStatus('', false);
               }}
             >
@@ -616,57 +703,93 @@ export function PostventaCampusView({
             })}
           </div>
 
-          <div className="relative w-full lg:max-w-[340px]">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
-            <input
-              type="text"
-              value={pvQuery}
+          <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center lg:w-auto">
+            <select
+              aria-label="Conciliación de contacto Postventa vs Director"
+              value={contactFilter}
               onChange={(e) => {
-                setPvQuery(e.target.value);
+                setContactFilter(e.target.value as ContactMatchFilter);
                 onPageChange(0);
               }}
-              placeholder="Buscar matrícula, nombre, programa o folio…"
-              aria-label="Buscar alumno en Avance postventa"
-              className="w-full rounded-[8px] border border-[#d8e1e9] bg-white py-1.5 pr-9 pl-9 text-[13px] text-[#13283d]"
-            />
-            {pvQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPvQuery('');
+              className={`rounded-[8px] border px-2.5 py-1.5 text-[12.5px] font-semibold transition-colors ${
+                contactFilter !== 'all'
+                  ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                  : 'border-[#d8e1e9] bg-white text-[#355575]'
+              }`}
+            >
+              <option value="all">Contacto Dir.: Todos ({fmt(scoped.length)})</option>
+              <option value="diff">
+                Diferencias PV vs. Dir. ({fmt(contactSummary.differences)})
+              </option>
+              <option value="only_pv">
+                Solo Postventa localizó ({fmt(contactSummary.onlyPostventa)})
+              </option>
+              <option value="only_dir">
+                Solo Director localizó ({fmt(contactSummary.onlyDirector)})
+              </option>
+              <option value="pending_dir">
+                Pendiente Director ({fmt(contactSummary.pending)})
+              </option>
+              <option value="matched">Coinciden ({fmt(contactSummary.matched)})</option>
+            </select>
+
+            <div className="relative w-full sm:w-[250px]">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a8fa6]" />
+              <input
+                type="text"
+                value={pvQuery}
+                onChange={(e) => {
+                  setPvQuery(e.target.value);
                   onPageChange(0);
                 }}
-                aria-label="Limpiar búsqueda"
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
+                placeholder="Buscar matrícula, nombre o folio…"
+                aria-label="Buscar alumno en Avance postventa"
+                className="w-full rounded-[8px] border border-[#d8e1e9] bg-white py-1.5 pr-8 pl-9 text-[12.5px] text-[#13283d]"
+              />
+              {pvQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPvQuery('');
+                    onPageChange(0);
+                  }}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-[#5f7286] hover:bg-[#edf2f7]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         {pageSlice.length > 0 ? (
           <>
             <div className="utc-scroll overflow-x-auto">
-              <table className="w-full border-collapse text-[12.5px] whitespace-nowrap">
+              <table className="w-full border-collapse text-[12.5px]">
                 <thead>
                   <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
                       Alumno / Matrícula
                     </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
                       Programa / Turno
                     </th>
                     {role !== 'director' && (
-                      <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">Campus</th>
+                      <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                        Campus
+                      </th>
                     )}
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
                       Estatus Postventa
                     </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                      Contacto Director
+                    </th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
                       Seguimiento
                     </th>
-                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
                       Acción
                     </th>
                   </tr>
@@ -677,6 +800,14 @@ export function PostventaCampusView({
                     const isClosed = isTaskClosed(task);
                     const isActive = isTaskActiveNotice(task);
                     const pvSt = getPvStatus(r, pvDemoContact);
+                    const dirContact = getDirectorContact(r);
+                    const contactDiag = compareDirectorContact(r, pvDemoContact);
+                    const isSoloPv = contactDiag === 'Solo Postventa';
+                    const isSoloDir = contactDiag === 'Solo Director';
+                    const draftHint =
+                      !isActive && (isSoloPv || isSoloDir)
+                        ? suggestedReconcileMessage(contactDiag, pvSt)
+                        : undefined;
                     const tone = PV_TONE_STYLES[pvSt];
                     const hasReply = Boolean(
                       isActive &&
@@ -695,7 +826,9 @@ export function PostventaCampusView({
                             ? 'Ver respuesta'
                             : isActive
                               ? 'Ver seguimiento'
-                              : 'Avisar a Postventa'
+                              : isSoloPv
+                                ? 'Empatar'
+                                : 'Avisar a Postventa'
                         : isClosed
                           ? 'Ver historial'
                           : isActive
@@ -711,7 +844,7 @@ export function PostventaCampusView({
 
                     return (
                       <tr key={r.opp} className="hover:bg-[#f7faff]">
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => onOpenStudent(r.opp)}
@@ -721,18 +854,21 @@ export function PostventaCampusView({
                               {r.name}
                             </div>
                             <div className="font-mono text-[11.5px] text-[#5f7286]">
-                              {r.id} · <span className="text-[10.5px] text-[#7a8fa6]">{r.opp.slice(-6)}</span>
+                              {r.id} ·{' '}
+                              <span className="text-[10.5px] text-[#7a8fa6]">{r.opp.slice(-6)}</span>
                             </div>
                           </button>
                         </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
                           <div className="font-medium text-[#13283d]">{r.program}</div>
                           <div className="text-[11.5px] text-[#5f7286]">{r.turn}</div>
                         </td>
                         {role !== 'director' && (
-                          <td className="border-b border-[#edf1f5] px-3 py-2.5">{r.campus}</td>
+                          <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
+                            {r.campus}
+                          </td>
                         )}
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
                           <span
                             className={`inline-flex items-center gap-1.5 rounded-[5px] px-2 py-[3px] text-[11.5px] font-semibold ${
                               tone?.badge || 'bg-[#edf2f7] text-[#46586a]'
@@ -746,7 +882,77 @@ export function PostventaCampusView({
                             {pvSt}
                           </span>
                         </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5">
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
+                          <div className="flex flex-col gap-1">
+                            {canEditDirectorContact ? (
+                              <div
+                                role="group"
+                                aria-label={`Contacto Director para ${r.name}`}
+                                className="inline-flex w-fit items-center rounded-[7px] border border-[#dce4ed] bg-[#f6f8fb] p-0.5"
+                              >
+                                <button
+                                  type="button"
+                                  aria-pressed={dirContact === 'Localizado'}
+                                  aria-label={`Marcar localizado para ${r.name}`}
+                                  onClick={() =>
+                                    onSetDirectorContact?.(
+                                      r.opp,
+                                      dirContact === 'Localizado' ? 'Pendiente' : 'Localizado',
+                                    )
+                                  }
+                                  className={`rounded-[5px] px-2 py-0.5 text-[11.5px] font-semibold transition-colors ${
+                                    dirContact === 'Localizado'
+                                      ? 'bg-[#13705c] text-white'
+                                      : 'text-[#52657b] hover:text-[#13283d]'
+                                  }`}
+                                >
+                                  Sí
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={dirContact === 'No localizado'}
+                                  aria-label={`Marcar no localizado para ${r.name}`}
+                                  onClick={() =>
+                                    onSetDirectorContact?.(
+                                      r.opp,
+                                      dirContact === 'No localizado' ? 'Pendiente' : 'No localizado',
+                                    )
+                                  }
+                                  className={`rounded-[5px] px-2 py-0.5 text-[11.5px] font-semibold transition-colors ${
+                                    dirContact === 'No localizado'
+                                      ? 'bg-[#a82c3c] text-white'
+                                      : 'text-[#52657b] hover:text-[#13283d]'
+                                  }`}
+                                >
+                                  No
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className={`text-[12px] font-semibold ${
+                                  dirContact === 'Localizado'
+                                    ? 'text-[#13705c]'
+                                    : dirContact === 'No localizado'
+                                      ? 'text-[#a82c3c]'
+                                      : 'text-[#66788a]'
+                                }`}
+                              >
+                                {dirContact}
+                              </span>
+                            )}
+                            {isSoloPv && (
+                              <span className="text-[10.5px] font-semibold text-[#92600d]">
+                                Solo Postventa
+                              </span>
+                            )}
+                            {isSoloDir && (
+                              <span className="text-[10.5px] font-semibold text-[#1764ce]">
+                                Solo Director
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
                           {isActive && task ? (
                             <div className="flex flex-col gap-0.5">
                               <div className="flex items-center gap-1.5">
@@ -783,12 +989,12 @@ export function PostventaCampusView({
                             <span className="text-[#66788a]">Sin avisos</span>
                           )}
                         </td>
-                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right">
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <Button
                               size="sm"
-                              variant={hasReply ? 'primary' : 'default'}
-                              onClick={() => onOpenCase(r.opp)}
+                              variant={hasReply || (role === 'director' && !isActive && !isClosed && isSoloPv) ? 'primary' : 'default'}
+                              onClick={() => onOpenCase(r.opp, draftHint)}
                             >
                               {role === 'director' ? (
                                 isClosed ? (
@@ -810,7 +1016,7 @@ export function PostventaCampusView({
                                   type="button"
                                   onClick={() => onOpenTicket(openTicket.id)}
                                   title={`Abrir ticket Banner abierto (${openTicket.id} · ${openTicket.status})`}
-                                  className="inline-flex min-w-[114px] items-center justify-center gap-1 rounded-[7px] border border-[#e7cfa0] bg-[#fff8ec] px-2.5 py-1.5 text-[11.5px] font-semibold text-[#92600d] transition-colors hover:border-[#d4a54c] hover:bg-[#ffefc9]"
+                                  className="inline-flex min-w-[96px] items-center justify-center gap-1 rounded-[7px] border border-[#e7cfa0] bg-[#fff8ec] px-2 py-1.5 text-[11.5px] font-semibold text-[#92600d] transition-colors hover:border-[#d4a54c] hover:bg-[#ffefc9]"
                                 >
                                   <TicketIcon className="h-3.5 w-3.5 shrink-0" />
                                   <span className="font-mono">{openTicket.id}</span>
@@ -820,10 +1026,10 @@ export function PostventaCampusView({
                                   type="button"
                                   onClick={() => onNewTicket(r.opp)}
                                   title={`Crear ticket Banner para ${r.id}`}
-                                  className="inline-flex min-w-[114px] items-center justify-center gap-1 rounded-[7px] border border-transparent bg-[#f4f7fa] px-2.5 py-1.5 text-[11.5px] font-medium text-[#52657b] transition-colors hover:border-[#d8e1e9] hover:bg-white hover:text-[#13283d]"
+                                  className="inline-flex min-w-[96px] items-center justify-center gap-1 rounded-[7px] border border-transparent bg-[#f4f7fa] px-2 py-1.5 text-[11.5px] font-medium text-[#52657b] transition-colors hover:border-[#d8e1e9] hover:bg-white hover:text-[#13283d]"
                                 >
                                   <TicketIcon className="h-3.5 w-3.5 shrink-0 text-[#66788a]" />
-                                  <span>Ticket Banner</span>
+                                  <span>Banner</span>
                                 </button>
                               ))}
                           </div>

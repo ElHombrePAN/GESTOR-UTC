@@ -29,6 +29,7 @@ import {
   canSeeAdvisorIdentity,
   canSeeInternalNotes,
   compareAttendance,
+  compareDirectorContact,
   computeTicketTimes,
   csvParse,
   filterVisibleNotes,
@@ -39,6 +40,7 @@ import {
   formatRecompraLabel,
   formatShortIsoDateMX,
   formatTermsAcceptedLabel,
+  getDirectorContact,
   getPvStatus,
   getRoster,
   getScopedRecords,
@@ -74,6 +76,7 @@ import {
 import type {
   AppDataState,
   CalendarRule,
+  DirectorContactStatus,
   PostventaStatus,
   RoleId,
   StudentRecord,
@@ -90,7 +93,7 @@ export type ActiveModal =
   | { type: 'justify'; id: string; value: 'No'; fromStudent: boolean }
   | { type: 'bulk'; source: 'director' | 'bio'; event: string }
   | { type: 'bioEvent' }
-  | { type: 'pvCase'; opp: string }
+  | { type: 'pvCase'; opp: string; draftNote?: string }
   | { type: 'task'; opp: string; openedRevision: number }
   | { type: 'manageTeam' }
   | { type: 'newTicket'; studentId?: string }
@@ -124,6 +127,7 @@ export function AppModals({
   onOpenTaskFromCase,
   onSaveTask,
   onUpdatePvStatus,
+  onSetDirectorContact,
   onCreateAdvisor,
   onToggleAdvisor,
   onCreateTicket,
@@ -167,6 +171,7 @@ export function AppModals({
     nextPvStatus?: PostventaStatus,
   ) => void;
   onUpdatePvStatus?: (opp: string, status: PostventaStatus) => void;
+  onSetDirectorContact?: (opp: string, value: DirectorContactStatus) => void;
   onCreateAdvisor: (name: string, source: string, team?: string, userRole?: 'advisor' | 'team_leader') => void;
   onToggleAdvisor?: (name: string, active: boolean) => void;
   onCreateTicket: (
@@ -269,7 +274,7 @@ export function AppModals({
     }
     if (modal.type === 'bioEvent') setBioEventChoice(ev);
     if (modal.type === 'pvCase') {
-      setPvNote('');
+      setPvNote(modal.draftNote || '');
       setPvSending(false);
     }
     if (modal.type === 'task') {
@@ -343,7 +348,12 @@ export function AppModals({
       setCampusName('');
       setCampusZone('Norte');
     }
-  }, [modal?.type, modal && 'id' in modal ? modal.id : '', modal && 'opp' in modal ? modal.opp : '']);
+  }, [
+    modal?.type,
+    modal && 'id' in modal ? modal.id : '',
+    modal && 'opp' in modal ? modal.opp : '',
+    modal?.type === 'pvCase' ? modal.draftNote || '' : '',
+  ]);
 
   if (!modal) return null;
 
@@ -494,6 +504,13 @@ export function AppModals({
     );
     const eligible = isEligibleForCapture(state.calendarRules, r, ev, role);
     const pvStatus = getPvStatus(r, state.pvDemoContact);
+    const directorContact = getDirectorContact(r);
+    const contactDiag = compareDirectorContact(r, state.pvDemoContact);
+    const canEditDirectorContact = Boolean(
+      onSetDirectorContact &&
+        !r.absent &&
+        (role === 'director' || role === 'admin' || role === 'supervisor'),
+    );
 
     // "Pendiente por verificar" checklist (V0.8 item 7)
     const pendingChecklist: string[] = [];
@@ -605,6 +622,69 @@ export function AppModals({
                   <span className="font-mono text-[11px] font-semibold text-[#1764ce]">
                     ({linkedTask.folio} · {linkedTask.state})
                   </span>
+                )}
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
+                <span className="text-[#52657b]">Contacto previo Director:</span>
+                {canEditDirectorContact ? (
+                  <div
+                    className="inline-flex rounded-[6px] border border-[#d6e0ea] bg-[#f4f7fa] p-[1.5px]"
+                    role="group"
+                    aria-label="Contacto previo del Director"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={directorContact === 'Localizado'}
+                      onClick={() =>
+                        onSetDirectorContact?.(
+                          r.opp,
+                          directorContact === 'Localizado' ? 'Pendiente' : 'Localizado',
+                        )
+                      }
+                      className={`rounded-[4px] px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                        directorContact === 'Localizado'
+                          ? 'bg-[#12805c] text-white'
+                          : 'text-[#46586a] hover:text-[#13283d]'
+                      }`}
+                    >
+                      Sí
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={directorContact === 'No localizado'}
+                      onClick={() =>
+                        onSetDirectorContact?.(
+                          r.opp,
+                          directorContact === 'No localizado' ? 'Pendiente' : 'No localizado',
+                        )
+                      }
+                      className={`rounded-[4px] px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                        directorContact === 'No localizado'
+                          ? 'bg-[#c43e4b] text-white'
+                          : 'text-[#46586a] hover:text-[#13283d]'
+                      }`}
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <b
+                    className={
+                      directorContact === 'Localizado'
+                        ? 'text-[#12664a]'
+                        : directorContact === 'No localizado'
+                          ? 'text-[#a82c3c]'
+                          : 'text-[#5f7286]'
+                    }
+                  >
+                    {directorContact}
+                  </b>
+                )}
+                {contactDiag === 'Solo Postventa' && (
+                  <span className="font-semibold text-[#a82c3c]">· Solo Postventa</span>
+                )}
+                {contactDiag === 'Solo Director' && (
+                  <span className="font-semibold text-[#1764ce]">· Solo Director</span>
                 )}
               </div>
             </div>
@@ -1159,6 +1239,8 @@ export function AppModals({
     );
     const history = filterVisibleTaskHistory(task?.history || [], role);
     const pvStatus = getPvStatus(r, state.pvDemoContact);
+    const directorContact = getDirectorContact(r);
+    const contactDiag = compareDirectorContact(r, state.pvDemoContact);
     const dirAtt = r.att[ev]?.director || 'Pendiente';
     const bioAtt = r.att[ev]?.bio || 'Pendiente';
     const autoAtt = r.automationAtt?.[ev] || 'Pendiente';
@@ -1287,6 +1369,26 @@ export function AppModals({
               <StatusBadge value={r.status} />
               <span className="font-semibold text-[#13283d]">PV: {pvStatus}</span>
             </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px]">
+              <span className="text-[#5f7286]">Contacto Director:</span>
+              <b
+                className={
+                  directorContact === 'Localizado'
+                    ? 'text-[#12664a]'
+                    : directorContact === 'No localizado'
+                      ? 'text-[#a82c3c]'
+                      : 'text-[#5f7286]'
+                }
+              >
+                {directorContact}
+              </b>
+              {contactDiag === 'Solo Postventa' && (
+                <span className="font-semibold text-[#a82c3c]">Solo Postventa</span>
+              )}
+              {contactDiag === 'Solo Director' && (
+                <span className="font-semibold text-[#1764ce]">Solo Director</span>
+              )}
+            </div>
             {r.pvUpdatedAt && (
               <div className="mt-0.5 text-[10.5px] text-[#6d8094] tabular-nums">
                 Actualizado PV: {formatDateMX(r.pvUpdatedAt)}
@@ -1308,9 +1410,9 @@ export function AppModals({
             </div>
             {(ts?.director || ts?.bio) && (
               <div className="mt-0.5 text-[10.5px] text-[#6d8094] tabular-nums">
-                {ts?.director ? `Dir: ${ts.director}` : ''}
+                {ts?.director ? `Dir: ${formatDateMX(ts.director)}` : ''}
                 {ts?.director && ts?.bio ? ' · ' : ''}
-                {ts?.bio ? `Bio: ${ts.bio}` : ''}
+                {ts?.bio ? `Bio: ${formatDateMX(ts.bio)}` : ''}
               </div>
             )}
           </div>
@@ -1444,6 +1546,8 @@ export function AppModals({
     const assignableRoster = isTeamLeader ? tlScope?.members || [] : roster;
     const hasRemoteConflict = task.revision !== modal.openedRevision;
     const currentPvStatus = rec ? getPvStatus(rec, state.pvDemoContact) : '';
+    const directorContact = rec ? getDirectorContact(rec) : null;
+    const contactDiag = rec ? compareDirectorContact(rec, state.pvDemoContact) : null;
     const isClosed = isTaskClosed(task);
     const hasPriorCampusReply = task.history.some(
       (h) =>
@@ -1557,6 +1661,28 @@ export function AppModals({
           <small className="text-[12px] text-[#5f7286]">
             Responsable: <b className="text-[#13283d]">{task.owner || 'Sin asignar'}</b>
             {currentPvStatus ? ` · Estatus Postventa actual: ${currentPvStatus}` : ''}
+            {directorContact && (
+              <>
+                {' · Contacto Director: '}
+                <b
+                  className={
+                    directorContact === 'Localizado'
+                      ? 'text-[#12664a]'
+                      : directorContact === 'No localizado'
+                        ? 'text-[#a82c3c]'
+                        : 'text-[#5f7286]'
+                  }
+                >
+                  {directorContact}
+                </b>
+                {contactDiag === 'Solo Postventa' && (
+                  <span className="font-semibold text-[#a82c3c]"> (Solo Postventa)</span>
+                )}
+                {contactDiag === 'Solo Director' && (
+                  <span className="font-semibold text-[#1764ce]"> (Solo Director)</span>
+                )}
+              </>
+            )}
           </small>
         </div>
 
