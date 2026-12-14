@@ -13,6 +13,7 @@ import {
   computeDailyEvolutionAndProjection,
   computeDocumentSummary,
   computeNavBadges,
+  computeZoneSummary,
   csvEncode,
   csvParse,
   EMPTY_FILTERS,
@@ -1031,4 +1032,41 @@ test('Postventa notices can be closed by Director or Postventa, clearing active 
   assert.equal(visibleClosedBy(reclosedTask, 'director'), 'Director Ecatepec');
   assert.equal(reclosedTask.history.filter((h) => h.kind === 'Cierre de aviso').length, 2);
 });
+
+test('computeZoneSummary aggregates all zones accurately for Operations summary and handles filtering and empty states', () => {
+  const state = createSeedState(new Date('2026-12-10T12:00:00Z'));
+  const opsRows = getFilteredRecords(state.records, 'operations', EMPTY_FILTERS);
+  const zones = computeZoneSummary(opsRows, 'Inicio de clases', state.officialSource, state.goals, state.campuses);
+
+  assert.equal(zones.length, 3);
+  const zoneNames = new Set(zones.map((z) => z.zone));
+  assert.ok(zoneNames.has('Norte'));
+  assert.ok(zoneNames.has('Oriente'));
+  assert.ok(zoneNames.has('Centro'));
+
+  const totalBase = zones.reduce((acc, z) => acc + z.base, 0);
+  const totalCampuses = zones.reduce((acc, z) => acc + z.campusCount, 0);
+  const totalTarget = zones.reduce((acc, z) => acc + z.targetNi, 0);
+  assert.equal(totalBase, opsRows.length);
+  assert.equal(totalCampuses, state.campuses.length);
+  assert.equal(totalTarget, state.goals.reduce((acc, g) => acc + g.targetNi, 0));
+
+  for (const z of zones) {
+    assert.equal(z.combined, z.validated + z.admitted);
+    assert.equal(z.missingOfficial, z.base - z.official);
+    assert.ok(z.officialRate >= 0 && z.officialRate <= 100);
+    assert.ok(z.goalProgressRate > 0);
+  }
+
+  // Filtering down to a single zone yields 100% share of filtered selection
+  const norteRows = opsRows.filter((r) => r.zone === 'Norte');
+  const onlyNorte = computeZoneSummary(norteRows, 'Inicio de clases', state.officialSource, state.goals, state.campuses);
+  assert.equal(onlyNorte.length, 1);
+  assert.equal(onlyNorte[0].zone, 'Norte');
+  assert.equal(onlyNorte[0].sharePct, 100);
+
+  // Empty selection returns empty array safely
+  assert.deepEqual(computeZoneSummary([], 'Inicio de clases', state.officialSource, state.goals, state.campuses), []);
+});
+
 

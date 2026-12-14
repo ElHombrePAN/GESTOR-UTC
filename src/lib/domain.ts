@@ -2073,6 +2073,90 @@ export function computeDailyEvolutionAndProjection(
   };
 }
 
+export interface ZoneSummaryRow {
+  zone: ZoneName;
+  campusCount: number;
+  base: number;
+  sharePct: number;
+  validated: number;
+  admitted: number;
+  combined: number;
+  combinedRate: number;
+  admittedRate: number;
+  director: number;
+  bio: number;
+  official: number;
+  directorRate: number;
+  bioRate: number;
+  officialRate: number;
+  missingOfficial: number;
+  differences: number;
+  targetNi: number;
+  goalProgressRate: number;
+}
+
+export function computeZoneSummary(
+  rows: StudentRecord[],
+  ev: string,
+  officialSource: OfficialSource,
+  goals: CampusGoal[] = [],
+  campuses: Array<[string, ZoneName]> = [],
+): ZoneSummaryRow[] {
+  const groups = new Map<ZoneName, StudentRecord[]>();
+  for (const r of rows) {
+    const arr = groups.get(r.zone) || [];
+    arr.push(r);
+    groups.set(r.zone, arr);
+  }
+
+  const campusZoneMap = new Map<string, ZoneName>();
+  for (const [campus, zone] of campuses) {
+    campusZoneMap.set(campus, zone);
+  }
+
+  const totalBase = rows.length;
+  const result: ZoneSummaryRow[] = [];
+
+  for (const [zone, list] of groups.entries()) {
+    const { adm, val } = computeCounts(list, ev, officialSource);
+    const combined = adm + val;
+    const director = sourceYesCount(list, ev, 'director');
+    const bio = sourceYesCount(list, ev, 'bio');
+    const official = sourceYesCount(list, ev, officialSource);
+    const differences = list.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
+    const presentCampuses = new Set(list.map((r) => r.campus));
+    const targetNi = goals
+      .filter((g) => presentCampuses.has(g.campus) || (presentCampuses.size === 0 && campusZoneMap.get(g.campus) === zone))
+      .reduce((acc, g) => acc + g.targetNi, 0);
+
+    result.push({
+      zone,
+      campusCount: presentCampuses.size,
+      base: list.length,
+      sharePct: rate1(list.length, totalBase),
+      validated: val,
+      admitted: adm,
+      combined,
+      combinedRate: rate1(combined, list.length),
+      admittedRate: rate1(adm, list.length),
+      director,
+      bio,
+      official,
+      directorRate: rate1(director, list.length),
+      bioRate: rate1(bio, list.length),
+      officialRate: rate1(official, list.length),
+      missingOfficial: Math.max(0, list.length - official),
+      differences,
+      targetNi,
+      goalProgressRate: targetNi > 0 ? rate1(list.length, targetNi) : 0,
+    });
+  }
+
+  return result.sort(
+    (a, b) => b.base - a.base || b.officialRate - a.officialRate || a.zone.localeCompare(b.zone, 'es'),
+  );
+}
+
 export interface CohortRecoveryStage {
   key: 'started' | 'noticed' | 'contacted' | 'recovered';
   label: string;

@@ -22,6 +22,7 @@ import {
   BarChart,
   CHART_COLORS,
   ChartLegend,
+  ColumnChart,
   DonutChart,
 } from '../components/Charts.tsx';
 import { FilterDrawer } from '../components/FilterDrawer.tsx';
@@ -39,6 +40,7 @@ import {
   computeCounts,
   computeDailyEvolutionAndProjection,
   computeDocumentSummary,
+  computeZoneSummary,
   fmt,
   getAttendanceVal,
   getPvStatus,
@@ -1256,7 +1258,14 @@ export function OperationsHomeView({
   onOpenRecompra: () => void;
   onExportCsv: () => void;
 }) {
+  const [zoneChartMode, setZoneChartMode] = useState<'attendance' | 'admission'>('attendance');
   const cutLbl = activeCutLabel(cutHistory);
+  const campusZoneLookup = useMemo(() => {
+    const map = new Map<string, ZoneName>();
+    for (const [campus, zone] of campuses) map.set(campus, zone);
+    return map;
+  }, [campuses]);
+
   const campusGroups = new Map<string, StudentRecord[]>();
   for (const r of rows) {
     const arr = campusGroups.get(r.campus) || [];
@@ -1279,6 +1288,29 @@ export function OperationsHomeView({
 
   const totals = summarize(rows);
   const singleCampus = filters.campus.length === 1 ? filters.campus[0] : '';
+  const singleZone = filters.zone.length === 1 ? filters.zone[0] : '';
+
+  const zoneSummaries = useMemo(
+    () => computeZoneSummary(rows, ev, officialSource, goals, campuses),
+    [rows, ev, officialSource, goals, campuses],
+  );
+
+  const handleToggleZone = (zone: ZoneName) => {
+    if (singleZone === zone && filters.campus.length === 0) {
+      onFiltersChange({ ...filters, zone: [] });
+      return;
+    }
+    onFiltersChange({ ...filters, zone: [zone], campus: [] });
+  };
+
+  const zoneColumns = zoneSummaries.map((z) => ({
+    label: z.zone,
+    values:
+      zoneChartMode === 'attendance'
+        ? [z.directorRate, z.bioRate]
+        : [z.combinedRate, z.admittedRate],
+    onClick: () => handleToggleZone(z.zone),
+  }));
 
   const focusList = Array.from(campusGroups.entries())
     .map(([campus, list]) => {
@@ -1286,6 +1318,7 @@ export function OperationsHomeView({
       const differences = list.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
       return {
         campus,
+        zone: list[0]?.zone || campusZoneLookup.get(campus) || '',
         gap: list.length - adm - val,
         missing: list.length - sourceYesCount(list, ev, officialSource),
         differences,
@@ -1329,7 +1362,7 @@ export function OperationsHomeView({
     <div>
       <PageHeader
         title="Operaciones por campus"
-        subtitle={`Admisión y asistencia · ${ev}${singleCampus ? ` · ${singleCampus}` : ''}`}
+        subtitle={`Admisión y asistencia · ${ev}${singleZone ? ` · Zona ${singleZone}` : ''}${singleCampus ? ` · ${singleCampus}` : ''}`}
         actions={
           <>
             <label className="flex items-center gap-2 text-[12px] font-semibold text-[#5f7286]">
@@ -1347,6 +1380,11 @@ export function OperationsHomeView({
                 ))}
               </select>
             </label>
+            {singleZone && (
+              <Button onClick={() => onFiltersChange({ ...filters, zone: [] })}>
+                <RotateCcw className="h-3.5 w-3.5" /> Ver todas las zonas
+              </Button>
+            )}
             {singleCampus && (
               <Button onClick={() => onFiltersChange({ ...filters, campus: [] })}>
                 <RotateCcw className="h-3.5 w-3.5" /> Ver todos los campus
@@ -1371,7 +1409,11 @@ export function OperationsHomeView({
       <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         {[
           {
-            label: singleCampus ? `Base · ${singleCampus}` : 'Base total',
+            label: singleCampus
+              ? `Base · ${singleCampus}`
+              : singleZone
+                ? `Base · Zona ${singleZone}`
+                : 'Base total',
             value: fmt(totals.base),
             detail: 'Alumnos en la selección',
             accent: 'border-t-[#4886ba]',
@@ -1423,11 +1465,155 @@ export function OperationsHomeView({
 
       <RecompraNoticeStrip
         count={recompraCount}
-        scopeLabel={singleCampus || undefined}
+        scopeLabel={singleCampus || (singleZone ? `Zona ${singleZone}` : undefined)}
         onOpen={onOpenRecompra}
       />
 
       <EvolutionProjectionPanel rows={rows} goals={goals} cutHistory={cutHistory} />
+
+      <Panel
+        title="Visibilidad por zona"
+        subtitle={
+          singleZone
+            ? `Mostrando Zona ${singleZone} · pulsa la zona o "Ver todas las zonas" para volver al comparativo completo.`
+            : `Comparativo operativo de ${ev} por zona · pulsa una zona en la gráfica o tabla para filtrar todo el tablero.`
+        }
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              ariaLabel="Métrica de gráfica por zona"
+              value={zoneChartMode}
+              onChange={(v) => setZoneChartMode(v === 'admission' ? 'admission' : 'attendance')}
+              options={[
+                { value: 'attendance', label: 'Asistencia' },
+                { value: 'admission', label: 'Admisión' },
+              ]}
+            />
+          </div>
+        }
+      >
+        {zoneSummaries.length > 0 ? (
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.05fr_1.35fr]">
+            <div>
+              <ColumnChart
+                rows={zoneColumns}
+                labels={
+                  zoneChartMode === 'attendance'
+                    ? ['Director (%)', 'Biométrico (%)']
+                    : ['Validados + admitidos (%)', 'Admitidos (%)']
+                }
+                colors={
+                  zoneChartMode === 'attendance'
+                    ? ['#1d65bd', '#14806e']
+                    : ['#2563eb', '#13835c']
+                }
+                max={100}
+                unit="%"
+              />
+            </div>
+
+            <div className="utc-scroll overflow-x-auto">
+              <table className="w-full border-collapse text-[12.5px]">
+                <thead>
+                  <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                      Zona
+                    </th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                      Base NI
+                    </th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                      V + A
+                    </th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                      Asist. oficial
+                    </th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                      Sin asist.
+                    </th>
+                    <th className="border-b border-[#edf1f5] px-3 py-2.5 text-right whitespace-nowrap">
+                      Avance meta
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {zoneSummaries.map((z) => {
+                    const isSelected = singleZone === z.zone;
+                    return (
+                      <tr
+                        key={z.zone}
+                        className={
+                          isSelected ? 'bg-[#eff5fd]' : 'transition-colors hover:bg-[#f7faff]'
+                        }
+                      >
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            aria-pressed={isSelected}
+                            onClick={() => handleToggleZone(z.zone)}
+                            className="text-left"
+                          >
+                            <div className="font-bold text-[#1764ce] hover:underline">
+                              Zona {z.zone}
+                              {isSelected && (
+                                <span className="ml-1.5 text-[11px] font-semibold text-[#13283d]">
+                                  · Filtrada
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] tabular-nums text-[#5f7286]">
+                              {z.campusCount} {z.campusCount === 1 ? 'campus' : 'campus'} ·{' '}
+                              {z.sharePct.toFixed(1)}% de la base
+                            </div>
+                          </button>
+                        </td>
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right font-semibold tabular-nums text-[#13283d] whitespace-nowrap">
+                          {fmt(z.base)}
+                        </td>
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-[#13283d]">
+                            {z.combinedRate.toFixed(1)}%
+                          </div>
+                          <div className="text-[11px] text-[#5f7286]">
+                            Adm. {z.admittedRate.toFixed(1)}%
+                          </div>
+                        </td>
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                          <div
+                            className={`font-bold ${
+                              z.officialRate >= 70 ? 'text-[#13835c]' : 'text-[#b56d12]'
+                            }`}
+                          >
+                            {z.officialRate.toFixed(1)}%
+                          </div>
+                          <div className="text-[11px] text-[#5f7286]">
+                            {fmt(z.official)} alumnos
+                          </div>
+                        </td>
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right font-semibold tabular-nums text-[#b56d12] whitespace-nowrap">
+                          {fmt(z.missingOfficial)}
+                        </td>
+                        <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-[#13283d]">
+                            {z.targetNi > 0 ? `${z.goalProgressRate.toFixed(1)}%` : '—'}
+                          </div>
+                          <div className="text-[11px] text-[#5f7286]">
+                            {z.targetNi > 0 ? `Meta ${fmt(z.targetNi)}` : 'Sin meta'}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <p className="py-6 text-center text-[13px] text-[#5f7286]">
+            Sin alumnos por zona para los filtros seleccionados.
+          </p>
+        )}
+      </Panel>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
         <Panel
@@ -1470,9 +1656,14 @@ export function OperationsHomeView({
               {focusList.map((item) => (
                 <tr key={item.campus} className="hover:bg-[#f7faff]">
                   <td className="border-b border-[#edf1f5] px-3 py-2.5">
-                    <Button size="sm" onClick={() => onSelectCampus(item.campus)}>
-                      {item.campus}
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" onClick={() => onSelectCampus(item.campus)}>
+                        {item.campus}
+                      </Button>
+                      {item.zone && (
+                        <span className="text-[11.5px] text-[#5f7286]">Zona {item.zone}</span>
+                      )}
+                    </div>
                   </td>
                   <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right tabular-nums">
                     {fmt(item.gap)}
@@ -1523,9 +1714,14 @@ export function OperationsHomeView({
                 return (
                   <tr key={campus} className="hover:bg-[#f7faff]">
                     <td className="border-b border-[#edf1f5] px-3 py-2.5">
-                      <Button size="sm" onClick={() => onSelectCampus(campus)}>
-                        {campus}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" onClick={() => onSelectCampus(campus)}>
+                          {campus}
+                        </Button>
+                        <span className="text-[11.5px] text-[#5f7286]">
+                          {list[0]?.zone || campusZoneLookup.get(campus) || ''}
+                        </span>
+                      </div>
                     </td>
                     <td className="border-b border-[#edf1f5] px-3 py-2.5 text-right font-semibold tabular-nums">
                       {fmt(m.base)}
