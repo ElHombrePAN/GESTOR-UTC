@@ -20,8 +20,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { isPageAllowed } from '../lib/domain.ts';
-import type { DatasetMode, EditionMode, PageId, RoleId } from '../lib/types.ts';
+import {
+  evaluateCampusModule,
+  isCampusPageVisible,
+  isPageAllowed,
+  PAGE_TO_CAMPUS_MODULE,
+} from '../lib/domain.ts';
+import type {
+  CampusRolloutConfig,
+  DatasetMode,
+  EditionMode,
+  PageId,
+  RoleId,
+} from '../lib/types.ts';
 
 const NAV_META: Record<PageId, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
   board: { label: 'Tablero de Postventa', icon: Kanban },
@@ -86,6 +97,7 @@ export function Layout({
   roomStatus,
   toastMessage,
   navBadges = {},
+  campusModules,
   onNavigate,
   onRoleChange,
   onEditionChange,
@@ -107,6 +119,7 @@ export function Layout({
   roomStatus: 'connecting' | 'connected' | 'local' | 'offline';
   toastMessage: string;
   navBadges?: Partial<Record<PageId, number>>;
+  campusModules?: CampusRolloutConfig;
   onNavigate: (p: PageId) => void;
   onRoleChange: (value: string) => void;
   onEditionChange: (mode: EditionMode) => void;
@@ -180,7 +193,11 @@ export function Layout({
 
       <nav aria-label="Navegación principal" className="flex-1">
         {groups.map((group) => {
-          const items = group.keys.filter((k) => isPageAllowed(role, k, edition));
+          const items = group.keys.filter(
+            (k) =>
+              isPageAllowed(role, k, edition) &&
+              isCampusPageVisible(campusModules, k, role),
+          );
           if (!items.length) return null;
           return (
             <div key={group.title} className="mb-3">
@@ -197,7 +214,13 @@ export function Layout({
                     : role === 'director' && key === 'home'
                       ? 'Mi campus'
                       : meta.label;
-                const badgeCount = navBadges[key] ?? 0;
+                const modId = role === 'director' ? PAGE_TO_CAMPUS_MODULE[key] : undefined;
+                const modInfo =
+                  modId && campusModules
+                    ? evaluateCampusModule(campusModules, modId)
+                    : null;
+                const isScheduled = Boolean(modInfo && modInfo.status === 'Programado');
+                const badgeCount = isScheduled ? 0 : navBadges[key] ?? 0;
                 return (
                   <button
                     key={key}
@@ -209,21 +232,32 @@ export function Layout({
                     className={`my-0.5 flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-left text-[13px] transition-colors ${
                       active
                         ? 'bg-white/12 font-semibold text-white shadow-[inset_3px_0_0_#6caeff]'
-                        : 'text-[#c4d3e3] hover:bg-white/8 hover:text-white'
+                        : isScheduled
+                          ? 'text-[#8ea5be] hover:bg-white/6 hover:text-[#c4d3e3]'
+                          : 'text-[#c4d3e3] hover:bg-white/8 hover:text-white'
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
-                    {badgeCount > 0 && (
+                    {isScheduled && modInfo ? (
                       <span
-                        className={`shrink-0 rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-bold tabular-nums ${
-                          active
-                            ? 'bg-white/20 text-white'
-                            : 'bg-white/10 text-[#c9daee]'
-                        }`}
+                        title={`Se habilita el ${modInfo.shortDateLabel}`}
+                        className="shrink-0 rounded-[5px] bg-white/10 px-1.5 py-[1px] text-[10px] font-semibold tabular-nums text-[#b9cde2]"
                       >
-                        {badgeCount > 99 ? '99+' : badgeCount}
+                        {modInfo.compactDateLabel}
                       </span>
+                    ) : (
+                      badgeCount > 0 && (
+                        <span
+                          className={`shrink-0 rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-bold tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-white/10 text-[#c9daee]'
+                          }`}
+                        >
+                          {badgeCount > 99 ? '99+' : badgeCount}
+                        </span>
+                      )
                     )}
                   </button>
                 );

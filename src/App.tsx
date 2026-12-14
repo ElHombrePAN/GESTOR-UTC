@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppModals, type ActiveModal } from './components/AppModals.tsx';
 import { Layout } from './components/Layout.tsx';
-import { ReturnContextBanner } from './components/ui.tsx';
+import { CampusModuleGate, ReturnContextBanner } from './components/ui.tsx';
 import {
   downloadCsvFile,
   fetchRoomEvents,
@@ -31,6 +31,7 @@ import {
   defaultPageForRole,
   EMPTY_FILTERS,
   EMPTY_TICKET_FILTERS,
+  evaluateCampusModule,
   findStudentByKey,
   formatRecompraLabel,
   formatTermsAcceptedLabel,
@@ -41,9 +42,12 @@ import {
   getTeamLeaders,
   getTicketScope,
   IMPORT_LABELS,
+  isCampusModuleActive,
+  isCampusPageVisible,
   isEligibleForCapture,
   isPageAllowed,
   nextTaskFolio,
+  PAGE_TO_CAMPUS_MODULE,
   scheduleStatus,
   studentMatchesFilters,
   type CutDryRunResult,
@@ -60,6 +64,8 @@ import type {
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  CampusModuleId,
+  CampusModuleMode,
   CatalogStore,
   DatasetMode,
   DirectorContactStatus,
@@ -543,7 +549,16 @@ export default function App() {
       showToast('Alumno dado de baja: requiere revisión.');
       return;
     }
-    if (!isEligibleForCapture(data.calendarRules, r, ev, role)) {
+    if (role === 'director' && !isCampusModuleActive(data.campusModules, 'attendance', role)) {
+      const gate = evaluateCampusModule(data.campusModules, 'attendance');
+      showToast(
+        gate.status === 'Programado'
+          ? `Captura de asistencia habilitada el ${gate.shortDateLabel}`
+          : 'Módulo de asistencia deshabilitado por Administración',
+      );
+      return;
+    }
+    if (!isEligibleForCapture(data.calendarRules, r, ev, role, undefined, data.campusModules)) {
       showToast('Captura no disponible: ' + scheduleStatus(data.calendarRules, r, ev));
       return;
     }
@@ -581,7 +596,7 @@ export default function App() {
     fromStudent: boolean,
   ) => {
     const r = findStudentByKey(getScopedRecords(data.records, role), oppOrId);
-    if (!r || !isEligibleForCapture(data.calendarRules, r, ev, role)) {
+    if (!r || !isEligibleForCapture(data.calendarRules, r, ev, role, undefined, data.campusModules)) {
       showToast('Captura no disponible');
       return;
     }
@@ -612,6 +627,15 @@ export default function App() {
     validOpps: string[],
   ) => {
     if (src === 'bio' && role !== 'admin') return;
+    if (role === 'director' && !isCampusModuleActive(data.campusModules, 'attendance', role)) {
+      const gate = evaluateCampusModule(data.campusModules, 'attendance');
+      showToast(
+        gate.status === 'Programado'
+          ? `Captura de asistencia habilitada el ${gate.shortDateLabel}`
+          : 'Módulo de asistencia deshabilitado por Administración',
+      );
+      return;
+    }
     if (!validOpps.length) {
       showToast('No hay registros nuevos');
       return;
@@ -625,7 +649,7 @@ export default function App() {
 
     for (const key of validOpps) {
       const r = findStudentByKey(scoped, key);
-      if (!r || !isEligibleForCapture(data.calendarRules, r, eventName, role)) continue;
+      if (!r || !isEligibleForCapture(data.calendarRules, r, eventName, role, undefined, data.campusModules)) continue;
       const old = r.att[eventName]?.[src] || 'Pendiente';
       if (old === 'Sí') continue;
       logs.push({
@@ -1309,6 +1333,34 @@ export default function App() {
     }
   };
 
+  const handleSaveCampusModules = async (
+    modules: Record<CampusModuleId, { mode: CampusModuleMode; enableFrom: string }>,
+  ) => {
+    if (role !== 'admin') return;
+    const rev = await commitRoom('settings', {
+      op: 'campusModules',
+      modules,
+      who: actorName(role, teamAdvisor),
+      at: new Date().toISOString(),
+    });
+    if (rev !== null) {
+      const attEval = evaluateCampusModule(
+        {
+          ...data.campusModules,
+          attendance: { ...data.campusModules.attendance, ...modules.attendance },
+        },
+        'attendance',
+      );
+      showToast(
+        attEval.status === 'Programado'
+          ? `Etapas guardadas · Asistencia habilita el ${attEval.shortDateLabel}`
+          : attEval.status === 'Oculto'
+            ? 'Etapas guardadas · Asistencia oculta para campus'
+            : 'Etapas y módulos para campus actualizados',
+      );
+    }
+  };
+
   // CSV Export helpers (V0.8: include Oportunidad, NEVER leak Asesor for Director/Operations)
   const exportCurrentStudents = () => {
     const includeAdvisor = canSeeAdvisorIdentity(role);
@@ -1512,9 +1564,21 @@ export default function App() {
     showToast('Plantilla CSV descargada (incluye Documentos, TyC y Recompra)');
   };
 
-  const activePage = isPageAllowed(role, page, edition)
-    ? page
-    : defaultPageForRole(role);
+  const activePage =
+    isPageAllowed(role, page, edition) &&
+    isCampusPageVisible(data.campusModules, page, role)
+      ? page
+      : defaultPageForRole(role);
+
+  const activeCampusModuleId =
+    role === 'director' ? PAGE_TO_CAMPUS_MODULE[activePage] : undefined;
+  const activeCampusModuleGate =
+    activeCampusModuleId && activeCampusModuleId !== 'attendance'
+      ? evaluateCampusModule(data.campusModules, activeCampusModuleId)
+      : null;
+  const showGenericCampusGate = Boolean(
+    activeCampusModuleGate && !activeCampusModuleGate.enabled,
+  );
 
   return (
     <Layout
@@ -1530,6 +1594,7 @@ export default function App() {
       roomStatus={roomStatus}
       toastMessage={toastMessage}
       navBadges={navBadges}
+      campusModules={data.campusModules}
       onNavigate={handleNavigate}
       onRoleChange={handleRoleChange}
       onEditionChange={handleEditionChange}
@@ -1559,6 +1624,18 @@ export default function App() {
         />
       )}
 
+      {showGenericCampusGate && activeCampusModuleGate && (
+        <CampusModuleGate
+          moduleLabel={activeCampusModuleGate.label}
+          phaseLabel={activeCampusModuleGate.phaseLabel}
+          shortDateLabel={activeCampusModuleGate.shortDateLabel}
+          daysUntil={activeCampusModuleGate.daysUntil}
+          description={`Este módulo se habilitará automáticamente el ${activeCampusModuleGate.shortDateLabel}. ${activeCampusModuleGate.description}`}
+          primaryActionLabel="Volver a Mi campus"
+          onPrimaryAction={() => handleNavigate('home')}
+        />
+      )}
+
       {activePage === 'home' && role === 'director' && (
         <DirectorHomeView
           rows={filteredActiveRows}
@@ -1572,6 +1649,7 @@ export default function App() {
           teamTasks={data.teamTasks}
           tickets={scopedTickets}
           cutHistory={data.cutHistory}
+          campusModules={data.campusModules}
           onEventChange={setEv}
           onFiltersChange={(f) => {
             setFilters(f);
@@ -1686,6 +1764,7 @@ export default function App() {
           filters={filters}
           campuses={data.campuses}
           calendarRules={data.calendarRules}
+          campusModules={data.campusModules}
           attFilter={attFilter}
           query={query}
           pageIdx={pageIdx}
@@ -1716,10 +1795,11 @@ export default function App() {
           onDrillCampus={(campus, attF) =>
             handleDrillStudents(attF, { campus: [campus] })
           }
+          onNavigate={handleNavigate}
         />
       )}
 
-      {activePage === 'documents' && (
+      {!showGenericCampusGate && activePage === 'documents' && (
         <DocumentsView
           role={role}
           rows={filteredActiveRows}
@@ -1741,7 +1821,7 @@ export default function App() {
         />
       )}
 
-      {activePage === 'students' && (
+      {!showGenericCampusGate && activePage === 'students' && (
         <StudentsView
           role={role}
           rows={filteredActiveRows}
@@ -1751,6 +1831,8 @@ export default function App() {
           source={source}
           filters={filters}
           campuses={data.campuses}
+          goals={data.goals}
+          cutHistory={data.cutHistory}
           pvDemoContact={data.pvDemoContact}
           teamTasks={data.teamTasks}
           attFilter={attFilter}
@@ -1776,7 +1858,7 @@ export default function App() {
         />
       )}
 
-      {activePage === 'postventa' && (
+      {!showGenericCampusGate && activePage === 'postventa' && (
         <PostventaCampusView
           role={role}
           rows={filteredActiveRows}
@@ -1835,7 +1917,7 @@ export default function App() {
         />
       )}
 
-      {activePage === 'tickets' && (
+      {!showGenericCampusGate && activePage === 'tickets' && (
         <TicketsView
           role={role}
           tickets={data.tickets}
@@ -1931,8 +2013,10 @@ export default function App() {
         <CalendarView
           role={role}
           calendarRules={data.calendarRules}
+          campusModules={data.campusModules}
           onEditRule={(id) => setModal({ type: 'calendarRule', id })}
           onNewEvent={() => setModal({ type: 'newEvent' })}
+          onNavigate={handleNavigate}
         />
       )}
 
@@ -1982,6 +2066,8 @@ export default function App() {
           goals={data.goals}
           datasetMode={datasetMode}
           officialSource={data.officialSource}
+          campusModules={data.campusModules}
+          onSaveCampusModules={handleSaveCampusModules}
           onNewUser={() => setModal({ type: 'newUser' })}
           onToggleUser={handleToggleUser}
           onResetUserPassword={() =>

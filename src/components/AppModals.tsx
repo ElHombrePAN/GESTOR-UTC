@@ -32,6 +32,7 @@ import {
   compareDirectorContact,
   computeTicketTimes,
   csvParse,
+  evaluateCampusModule,
   filterVisibleNotes,
   filterVisibleTaskHistory,
   findOpportunitiesByMatricula,
@@ -502,7 +503,16 @@ export function AppModals({
         (l.opp ? l.opp === r.opp : l.id === r.id) &&
         (role !== 'director' || l.campus === r.campus),
     );
-    const eligible = isEligibleForCapture(state.calendarRules, r, ev, role);
+    const attModuleGate = evaluateCampusModule(state.campusModules, 'attendance');
+    const attendanceLockedForDirector = role === 'director' && !attModuleGate.enabled;
+    const eligible = isEligibleForCapture(
+      state.calendarRules,
+      r,
+      ev,
+      role,
+      undefined,
+      state.campusModules,
+    );
     const pvStatus = getPvStatus(r, state.pvDemoContact);
     const directorContact = getDirectorContact(r);
     const contactDiag = compareDirectorContact(r, state.pvDemoContact);
@@ -520,7 +530,7 @@ export function AppModals({
     if (!r.termsAccepted) {
       pendingChecklist.push('Términos y condiciones pendientes de aceptación');
     }
-    if ((r.att[ev]?.director || 'Pendiente') === 'Pendiente') {
+    if (!attendanceLockedForDirector && (r.att[ev]?.director || 'Pendiente') === 'Pendiente') {
       pendingChecklist.push(`Asistencia Director pendiente en ${ev}`);
     }
     if (!r.paymentStatus || r.paymentStatus === 'Por verificar') {
@@ -819,6 +829,12 @@ export function AppModals({
                   <X className="h-3.5 w-3.5" /> No asistió
                 </Button>
               </>
+            ) : attendanceLockedForDirector ? (
+              <span className="rounded-[6px] bg-[#fff4dd] px-2.5 py-1 text-[12px] font-semibold text-[#92600d]">
+                {attModuleGate.status === 'Programado'
+                  ? `Captura habilitada a partir del ${attModuleGate.shortDateLabel}`
+                  : 'Captura deshabilitada por Administración'}
+              </span>
             ) : (
               <StatusBadge value="Captura no disponible" />
             )}

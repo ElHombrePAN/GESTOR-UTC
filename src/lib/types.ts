@@ -363,6 +363,26 @@ export interface StagedCutUpload {
   scope: 'full' | 'partial';
 }
 
+export type CampusModuleId =
+  | 'postventa'
+  | 'documents'
+  | 'students'
+  | 'tickets'
+  | 'attendance';
+
+export type CampusModuleMode = 'scheduled' | 'enabled' | 'hidden';
+
+export interface CampusModuleRule {
+  id: CampusModuleId;
+  label: string;
+  phaseLabel: string;
+  description: string;
+  mode: CampusModuleMode;
+  enableFrom: string; // YYYY-MM-DD (used when mode === 'scheduled')
+}
+
+export type CampusRolloutConfig = Record<CampusModuleId, CampusModuleRule>;
+
 export interface AppDataState {
   campuses: Array<[string, ZoneName]>;
   events: string[];
@@ -374,6 +394,7 @@ export interface AppDataState {
   ticketSeq: number;
   users: DemoUser[];
   calendarRules: CalendarRule[];
+  campusModules: CampusRolloutConfig;
   cutHistory: CutRecord[];
   firstSnapshot: CutSnapshot;
   firstSnapshotDate: string;

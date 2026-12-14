@@ -3,6 +3,7 @@ import {
   ACADEMIC_STATUSES,
   ADVISORS,
   CAMPUS_ALIASES,
+  createDefaultCampusModules,
   DIRECTOR_CAMPUS,
   formatDateMX,
   formatDayMX,
@@ -22,6 +23,10 @@ import type {
   AttendanceValue,
   CalendarRule,
   CampusGoal,
+  CampusModuleId,
+  CampusModuleMode,
+  CampusModuleRule,
+  CampusRolloutConfig,
   CatalogItem,
   CatalogStore,
   CompareDiagnosis,
@@ -696,33 +701,50 @@ export function analyzeBulkMatriculas(
 }
 
 export function computeNavBadges(
-  state: Pick<AppDataState, 'records' | 'pvDemoContact' | 'teamTasks' | 'tickets' | 'teams' | 'teamUsers'>,
+  state: Pick<
+    AppDataState,
+    'records' | 'pvDemoContact' | 'teamTasks' | 'tickets' | 'teams' | 'teamUsers'
+  > & { campusModules?: CampusRolloutConfig },
   role: RoleId,
   ev: string,
   teamActor = '',
+  todayStr?: string,
 ): Partial<Record<PageId, number>> {
   const badges: Partial<Record<PageId, number>> = {};
   const activeNi = getScopedRecords(state.records, role).filter(
     (r) => !r.absent && !r.recompra,
   );
 
-  const discrepancies = activeNi.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
-  if (discrepancies > 0) badges.attendance = discrepancies;
+  const canShow = (mod: CampusModuleId) =>
+    role !== 'director' ||
+    !state.campusModules ||
+    isCampusModuleActive(state.campusModules, mod, role, todayStr);
 
-  const missingDocs = activeNi.filter((r) => r.docStatus === 'Faltantes').length;
-  if (missingDocs > 0) badges.documents = missingDocs;
+  if (canShow('attendance')) {
+    const discrepancies = activeNi.filter((r) => compareAttendance(r, ev) === 'Diferencia').length;
+    if (discrepancies > 0) badges.attendance = discrepancies;
+  }
 
-  const actionablePv = activeNi.filter((r) =>
-    ACTIONABLE_PV_STATUSES.has(getPvStatus(r, state.pvDemoContact)),
-  ).length;
-  if (actionablePv > 0) badges.postventa = actionablePv;
+  if (canShow('documents')) {
+    const missingDocs = activeNi.filter((r) => r.docStatus === 'Faltantes').length;
+    if (missingDocs > 0) badges.documents = missingDocs;
+  }
 
-  const scopedTickets = getTicketScope(state.tickets, role);
-  const ticketNeedAction =
-    role === 'director'
-      ? scopedTickets.filter((t) => ticketResponsibility(t) === 'Plantel').length
-      : scopedTickets.filter((t) => ticketResponsibility(t) === 'Banner').length;
-  if (ticketNeedAction > 0) badges.tickets = ticketNeedAction;
+  if (canShow('postventa')) {
+    const actionablePv = activeNi.filter((r) =>
+      ACTIONABLE_PV_STATUSES.has(getPvStatus(r, state.pvDemoContact)),
+    ).length;
+    if (actionablePv > 0) badges.postventa = actionablePv;
+  }
+
+  if (canShow('tickets')) {
+    const scopedTickets = getTicketScope(state.tickets, role);
+    const ticketNeedAction =
+      role === 'director'
+        ? scopedTickets.filter((t) => ticketResponsibility(t) === 'Plantel').length
+        : scopedTickets.filter((t) => ticketResponsibility(t) === 'Banner').length;
+    if (ticketNeedAction > 0) badges.tickets = ticketNeedAction;
+  }
 
   const teamMembers =
     role === 'team_leader' && teamActor
@@ -758,6 +780,162 @@ export function officialSourceLabel(source: OfficialSource): string {
   if (source === 'director') return 'Directores';
   if (source === 'bio') return 'Biométricos';
   return 'Consolidada provisional';
+}
+
+export const CAMPUS_MODULE_ORDER: ReadonlyArray<CampusModuleId> = [
+  'postventa',
+  'documents',
+  'students',
+  'tickets',
+  'attendance',
+];
+
+export const PAGE_TO_CAMPUS_MODULE: Partial<Record<PageId, CampusModuleId>> = {
+  postventa: 'postventa',
+  documents: 'documents',
+  students: 'students',
+  tickets: 'tickets',
+  attendance: 'attendance',
+};
+
+const CAMPUS_SHORT_MONTHS_ES = [
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+];
+
+export function formatIsoDayShortMX(isoDay: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay || '');
+  if (!m) return isoDay || '—';
+  const y = m[1];
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  return `${d} ${CAMPUS_SHORT_MONTHS_ES[mo] || m[2]} ${y}`;
+}
+
+export function formatIsoDayCompactMX(isoDay: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay || '');
+  if (!m) return isoDay || '—';
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  return `${d} ${CAMPUS_SHORT_MONTHS_ES[mo] || m[2]}`;
+}
+
+function diffIsoDays(fromIso: string, toIso: string): number {
+  const a = new Date(`${fromIso}T00:00:00Z`).getTime();
+  const b = new Date(`${toIso}T00:00:00Z`).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86400000);
+}
+
+export interface EvaluatedCampusModule {
+  id: CampusModuleId;
+  label: string;
+  phaseLabel: string;
+  description: string;
+  mode: CampusModuleMode;
+  enableFrom: string;
+  enabled: boolean;
+  visibleToCampus: boolean;
+  status: 'Activo' | 'Programado' | 'Oculto';
+  daysUntil: number;
+  shortDateLabel: string;
+  compactDateLabel: string;
+}
+
+export function evaluateCampusModule(
+  modules: CampusRolloutConfig | undefined,
+  moduleId: CampusModuleId,
+  todayStr?: string,
+): EvaluatedCampusModule {
+  const today = todayStr || formatDayMX(new Date());
+  const defaults = createDefaultCampusModules();
+  const rule: CampusModuleRule = modules?.[moduleId] || defaults[moduleId];
+  const enableFrom = rule.enableFrom || today;
+  const shortDateLabel = formatIsoDayShortMX(enableFrom);
+  const compactDateLabel = formatIsoDayCompactMX(enableFrom);
+
+  if (rule.mode === 'hidden') {
+    return {
+      ...rule,
+      enableFrom,
+      enabled: false,
+      visibleToCampus: false,
+      status: 'Oculto',
+      daysUntil: 0,
+      shortDateLabel,
+      compactDateLabel,
+    };
+  }
+
+  if (rule.mode === 'enabled') {
+    return {
+      ...rule,
+      enableFrom,
+      enabled: true,
+      visibleToCampus: true,
+      status: 'Activo',
+      daysUntil: 0,
+      shortDateLabel,
+      compactDateLabel,
+    };
+  }
+
+  // mode === 'scheduled'
+  if (today >= enableFrom) {
+    return {
+      ...rule,
+      enableFrom,
+      enabled: true,
+      visibleToCampus: true,
+      status: 'Activo',
+      daysUntil: 0,
+      shortDateLabel,
+      compactDateLabel,
+    };
+  }
+
+  return {
+    ...rule,
+    enableFrom,
+    enabled: false,
+    visibleToCampus: true,
+    status: 'Programado',
+    daysUntil: Math.max(1, diffIsoDays(today, enableFrom)),
+    shortDateLabel,
+    compactDateLabel,
+  };
+}
+
+export function isCampusModuleActive(
+  modules: CampusRolloutConfig | undefined,
+  moduleId: CampusModuleId,
+  role: RoleId,
+  todayStr?: string,
+): boolean {
+  if (role !== 'director') return true;
+  return evaluateCampusModule(modules, moduleId, todayStr).enabled;
+}
+
+export function isCampusPageVisible(
+  modules: CampusRolloutConfig | undefined,
+  page: PageId,
+  role: RoleId,
+  todayStr?: string,
+): boolean {
+  if (role !== 'director') return true;
+  const moduleId = PAGE_TO_CAMPUS_MODULE[page];
+  if (!moduleId) return true;
+  return evaluateCampusModule(modules, moduleId, todayStr).visibleToCampus;
 }
 
 export function isPageAllowed(role: RoleId, page: PageId, edition: EditionMode = 'completo'): boolean {
@@ -1199,9 +1377,15 @@ export function isEligibleForCapture(
   ev: string,
   role: RoleId,
   todayStr?: string,
+  campusModules?: CampusRolloutConfig,
 ): boolean {
   if (r.recompra || r.absent || r.status === 'Baja') return false;
   if (role === 'admin') return true;
+  if (role === 'director' && campusModules) {
+    if (!isCampusModuleActive(campusModules, 'attendance', role, todayStr)) {
+      return false;
+    }
+  }
   return scheduleStatus(rules, r, ev, todayStr) === 'Abierta';
 }
 
@@ -2079,13 +2263,22 @@ export interface DailyEvolutionPoint {
   validated: number;
   admitted: number;
   cumulativeNi: number;
+  cumulativeValidated: number;
+  cumulativeAdmitted: number;
 }
 
 export interface TargetProjectionSummary {
   currentNi: number;
+  currentValidated: number;
+  currentAdmitted: number;
   targetNi: number;
   gapToTarget: number;
   dailyPace14d: number;
+  dailyValidatedPace14d: number;
+  dailyAdmittedPace14d: number;
+  recentPaid14d: number;
+  recentValidated14d: number;
+  recentAdmitted14d: number;
   projectedEndOfCycle: number;
   projectionMethod: string;
   projectionWindowDays: number;
@@ -2106,40 +2299,81 @@ export function computeDailyEvolutionAndProjection(
   const nowMs = referenceDate.getTime();
   const buckets = new Map<string, { paid: number; validated: number; admitted: number }>();
 
+  let firstDay = '';
+  let lastDay = '';
   for (let d = days - 1; d >= 0; d--) {
     const isoDay = formatDayMX(new Date(nowMs - d * 86400000));
+    if (!firstDay) firstDay = isoDay;
+    lastDay = isoDay;
     buckets.set(isoDay, { paid: 0, validated: 0, admitted: 0 });
   }
 
+  let preWindowPaid = 0;
+  let preWindowValidated = 0;
+  let preWindowAdmitted = 0;
+  let currentValidated = 0;
+  let currentAdmitted = 0;
+
   for (const r of activeNi) {
-    if (r.paidAt) {
-      const k = formatDayMX(r.paidAt);
-      const b = buckets.get(k);
-      if (b) b.paid++;
+    const paidDay = r.paidAt ? formatDayMX(r.paidAt) : firstDay;
+    const paidBucket = buckets.get(paidDay);
+    if (paidBucket) {
+      paidBucket.paid++;
+    } else if (paidDay < firstDay) {
+      preWindowPaid++;
+    } else if (lastDay) {
+      buckets.get(lastDay)!.paid++;
     }
-    if (r.validatedAt) {
-      const k = formatDayMX(r.validatedAt);
-      const b = buckets.get(k);
-      if (b) b.validated++;
+
+    const reachedValidation = r.status === 'Validado' || r.status === 'Admitido';
+    if (reachedValidation) {
+      currentValidated++;
+      const valDay = r.validatedAt ? formatDayMX(r.validatedAt) : paidDay;
+      const valBucket = buckets.get(valDay);
+      if (valBucket) {
+        valBucket.validated++;
+      } else if (valDay < firstDay) {
+        preWindowValidated++;
+      } else if (lastDay) {
+        buckets.get(lastDay)!.validated++;
+      }
     }
-    if (r.admittedAt) {
-      const k = formatDayMX(r.admittedAt);
-      const b = buckets.get(k);
-      if (b) b.admitted++;
+
+    if (r.status === 'Admitido') {
+      currentAdmitted++;
+      const admDay = r.admittedAt
+        ? formatDayMX(r.admittedAt)
+        : r.validatedAt
+          ? formatDayMX(r.validatedAt)
+          : paidDay;
+      const admBucket = buckets.get(admDay);
+      if (admBucket) {
+        admBucket.admitted++;
+      } else if (admDay < firstDay) {
+        preWindowAdmitted++;
+      } else if (lastDay) {
+        buckets.get(lastDay)!.admitted++;
+      }
     }
   }
 
-  let running = 0;
+  let runningPaid = preWindowPaid;
+  let runningValidated = preWindowValidated;
+  let runningAdmitted = preWindowAdmitted;
   const points: DailyEvolutionPoint[] = [];
   for (const [day, b] of buckets.entries()) {
-    running += b.paid;
+    runningPaid += b.paid;
+    runningValidated += b.validated;
+    runningAdmitted += b.admitted;
     points.push({
       day,
       label: formatShortIsoDateMX(day),
       paid: b.paid,
       validated: b.validated,
       admitted: b.admitted,
-      cumulativeNi: running,
+      cumulativeNi: runningPaid,
+      cumulativeValidated: runningValidated,
+      cumulativeAdmitted: runningAdmitted,
     });
   }
 
@@ -2150,8 +2384,16 @@ export function computeDailyEvolutionAndProjection(
 
   const windowDays = Math.min(14, points.length);
   const recentWindow = points.slice(-windowDays);
-  const recentPaid = recentWindow.reduce((acc, p) => acc + p.paid, 0);
-  const dailyPace14d = windowDays ? Math.round((recentPaid / windowDays) * 10) / 10 : 0;
+  const recentPaid14d = recentWindow.reduce((acc, p) => acc + p.paid, 0);
+  const recentValidated14d = recentWindow.reduce((acc, p) => acc + p.validated, 0);
+  const recentAdmitted14d = recentWindow.reduce((acc, p) => acc + p.admitted, 0);
+  const dailyPace14d = windowDays ? Math.round((recentPaid14d / windowDays) * 10) / 10 : 0;
+  const dailyValidatedPace14d = windowDays
+    ? Math.round((recentValidated14d / windowDays) * 10) / 10
+    : 0;
+  const dailyAdmittedPace14d = windowDays
+    ? Math.round((recentAdmitted14d / windowDays) * 10) / 10
+    : 0;
   const projectedEndOfCycle = Math.round(activeNi.length + dailyPace14d * horizonDays);
 
   const nonReversedCuts = cutHistory.filter((c) => !c.reversed);
@@ -2164,9 +2406,16 @@ export function computeDailyEvolutionAndProjection(
 
   return {
     currentNi: activeNi.length,
+    currentValidated,
+    currentAdmitted,
     targetNi,
     gapToTarget: Math.max(0, targetNi - activeNi.length),
     dailyPace14d,
+    dailyValidatedPace14d,
+    dailyAdmittedPace14d,
+    recentPaid14d,
+    recentValidated14d,
+    recentAdmitted14d,
     projectedEndOfCycle,
     projectionMethod: `Promedio lineal móvil de los últimos ${windowDays} días proyectado a +${horizonDays} días`,
     projectionWindowDays: windowDays,
@@ -3021,6 +3270,60 @@ export function applyRoomEvent(
               ...state.fieldChanges,
             ]
           : state.fieldChanges,
+      };
+    }
+    if (b.op === 'campusModules') {
+      const incoming = (b.modules || {}) as Partial<
+        Record<CampusModuleId, { mode?: CampusModuleMode; enableFrom?: string }>
+      >;
+      const at = String(b.at || new Date().toISOString());
+      const who = String(b.who || 'Administrador');
+      const base = state.campusModules || createDefaultCampusModules();
+      const nextModules: CampusRolloutConfig = { ...base };
+      const changesSummary: string[] = [];
+
+      for (const id of CAMPUS_MODULE_ORDER) {
+        const patch = incoming[id];
+        if (!patch) continue;
+        const prevRule = base[id];
+        const nextMode =
+          patch.mode === 'scheduled' || patch.mode === 'enabled' || patch.mode === 'hidden'
+            ? patch.mode
+            : prevRule.mode;
+        const nextDate =
+          typeof patch.enableFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.enableFrom)
+            ? patch.enableFrom
+            : prevRule.enableFrom;
+        if (nextMode !== prevRule.mode || nextDate !== prevRule.enableFrom) {
+          const modeLabel =
+            nextMode === 'scheduled'
+              ? `desde ${formatIsoDayShortMX(nextDate)}`
+              : nextMode === 'enabled'
+                ? 'activo ahora'
+                : 'oculto a campus';
+          changesSummary.push(`${prevRule.label}: ${modeLabel}`);
+        }
+        nextModules[id] = {
+          ...prevRule,
+          mode: nextMode,
+          enableFrom: nextDate,
+        };
+      }
+
+      return {
+        ...state,
+        campusModules: nextModules,
+        fieldChanges: [
+          {
+            date: at,
+            action: 'Módulos campus actualizados',
+            detail:
+              changesSummary.length > 0
+                ? `${changesSummary.join(' · ')} (${who})`
+                : `Configuración confirmada (${who})`,
+          },
+          ...state.fieldChanges,
+        ],
       };
     }
   }

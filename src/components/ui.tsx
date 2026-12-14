@@ -310,3 +310,66 @@ export function Button({
     </button>
   );
 }
+
+export function CampusModuleGate({
+  moduleLabel,
+  phaseLabel,
+  shortDateLabel,
+  daysUntil,
+  description,
+  primaryActionLabel,
+  onPrimaryAction,
+  secondaryActionLabel,
+  onSecondaryAction,
+}: {
+  moduleLabel: string;
+  phaseLabel: string;
+  shortDateLabel: string;
+  daysUntil: number;
+  description: string;
+  primaryActionLabel?: string;
+  onPrimaryAction?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
+}) {
+  return (
+    <div>
+      <PageHeader
+        title={moduleLabel}
+        subtitle={`${phaseLabel} · Módulo programado por Administración`}
+      />
+      <section className="rounded-[12px] border border-[#dce6f2] bg-white p-6 shadow-[0_2px_10px_rgba(19,40,61,0.04)] sm:p-8">
+        <div className="max-w-[600px]">
+          <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#fff4dd] px-2.5 py-1 text-[11.5px] font-bold text-[#92600d]">
+            Habilita el {shortDateLabel}
+            {daysUntil > 0
+              ? ` · Faltan ${daysUntil} ${daysUntil === 1 ? 'día' : 'días'}`
+              : ''}
+          </span>
+          <h2 className="mt-3 mb-2 text-[19px] font-extrabold tracking-[-0.015em] text-[#13283d]">
+            {moduleLabel} aún no está disponible para captura en campus
+          </h2>
+          <p className="m-0 text-[13.5px] leading-relaxed text-[#455a70]">
+            {description}
+          </p>
+          <p className="mt-2.5 mb-0 text-[12.5px] leading-relaxed text-[#5f7286]">
+            La activación por etapas es administrada por el perfil <b>Administrador</b> para enfocar la operación del plantel según la fecha del ciclo.
+          </p>
+
+          {(primaryActionLabel || secondaryActionLabel) && (
+            <div className="mt-5 flex flex-wrap items-center gap-2.5">
+              {primaryActionLabel && onPrimaryAction && (
+                <Button variant="primary" onClick={onPrimaryAction}>
+                  {primaryActionLabel}
+                </Button>
+              )}
+              {secondaryActionLabel && onSecondaryAction && (
+                <Button onClick={onSecondaryAction}>{secondaryActionLabel}</Button>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import type {
   AttendanceValue,
   CalendarRule,
   CampusGoal,
+  CampusRolloutConfig,
   CatalogStore,
   DirectorContactStatus,
   DocumentStatus,
@@ -360,6 +361,52 @@ function createCalendarRules(referenceDate: Date, events: string[]): CalendarRul
     }
   }
   return calendarRules;
+}
+
+export function createDefaultCampusModules(referenceDate: Date = new Date()): CampusRolloutConfig {
+  const today = formatDayMX(referenceDate);
+  return {
+    postventa: {
+      id: 'postventa',
+      label: 'Avance postventa y contacto',
+      phaseLabel: 'Etapa 1 · Pre-inicio',
+      description: 'Contacto previo por Dirección, conciliación PV vs. Campus y avisos a Postventa.',
+      mode: 'scheduled',
+      enableFrom: today,
+    },
+    documents: {
+      id: 'documents',
+      label: 'Documentos y TyC',
+      phaseLabel: 'Etapa 1 · Pre-inicio',
+      description: 'Seguimiento de expedientes faltantes, incompletos y aceptación de Términos y Condiciones.',
+      mode: 'scheduled',
+      enableFrom: today,
+    },
+    students: {
+      id: 'students',
+      label: 'Directorio NI / RI',
+      phaseLabel: 'Etapa 1 · Pre-inicio',
+      description: 'Consulta de base de alumnos, curva acumulada de venta/validación/admisión y padrón RI.',
+      mode: 'scheduled',
+      enableFrom: today,
+    },
+    tickets: {
+      id: 'tickets',
+      label: 'Tickets Banner',
+      phaseLabel: 'Etapa 1 · Pre-inicio',
+      description: 'Incidencias de matrícula, cambio de turno o programa enviadas al equipo Banner.',
+      mode: 'scheduled',
+      enableFrom: today,
+    },
+    attendance: {
+      id: 'attendance',
+      label: 'Captura de asistencia',
+      phaseLabel: 'Etapa 2 · Inicio de clases',
+      description: 'Pase de lista individual, carga masiva de matrículas y conciliación Director vs. Biométrico.',
+      mode: 'scheduled',
+      enableFrom: today,
+    },
+  };
 }
 
 function createGoalsForCampuses(
@@ -1095,6 +1142,7 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
   }
 
   const calendarRules = createCalendarRules(referenceDate, events);
+  const campusModules = createDefaultCampusModules(referenceDate);
 
   const initialEv = 'Inicio de clases';
   const activeRecords = records.filter((r) => !r.absent && !r.recompra);
@@ -1146,6 +1194,7 @@ export function createSeedState(referenceDate: Date = new Date()): AppDataState 
       },
     ],
     calendarRules,
+    campusModules,
     cutHistory: [],
     firstSnapshot,
     firstSnapshotDate: referenceDate.toISOString(),

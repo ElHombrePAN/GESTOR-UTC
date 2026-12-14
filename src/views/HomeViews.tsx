@@ -41,6 +41,7 @@ import {
   computeDailyEvolutionAndProjection,
   computeDocumentSummary,
   computeZoneSummary,
+  evaluateCampusModule,
   fmt,
   getAttendanceVal,
   getPvStatus,
@@ -61,6 +62,7 @@ import type {
   AttendanceSource,
   CalendarRule,
   CampusGoal,
+  CampusRolloutConfig,
   CutRecord,
   DocumentStatus,
   Filters,
@@ -342,110 +344,450 @@ export function EvolutionProjectionPanel({
   rows,
   goals,
   cutHistory,
+  scopeLabel,
+  defaultMode = 'cumulative',
 }: {
   rows: StudentRecord[];
   goals: CampusGoal[];
   cutHistory: CutRecord[];
+  scopeLabel?: string;
+  defaultMode?: 'cumulative' | 'daily';
 }) {
   const [windowDays, setWindowDays] = useState<30 | 90>(90);
+  const [chartMode, setChartMode] = useState<'cumulative' | 'daily'>(defaultMode);
+  const [dailyMetric, setDailyMetric] = useState<'paid' | 'validated' | 'admitted'>('paid');
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
   const evo = useMemo(
     () => computeDailyEvolutionAndProjection(rows, goals, cutHistory, windowDays, 14),
     [rows, goals, cutHistory, windowDays],
   );
-  const maxDaily = Math.max(1, ...evo.points.map((p) => p.paid));
   const cutLbl = activeCutLabel(cutHistory);
+
+  const pts = evo.points;
+  const activePoint = hoverIdx !== null && pts[hoverIdx] ? pts[hoverIdx] : null;
+
+  // Cumulative SVG chart coordinates (wide full-bleed viewBox so chart spans 100% of card width)
+  const svgW = 1060;
+  const svgH = 186;
+  const padL = 42;
+  const padR = 12;
+  const padT = 12;
+  const padB = 26;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+
+  const maxDataVal = Math.max(
+    1,
+    evo.currentNi,
+    ...pts.map((p) => Math.max(p.cumulativeNi, p.cumulativeValidated, p.cumulativeAdmitted)),
+  );
+  const showTargetLine = evo.targetNi > 0 && evo.targetNi <= maxDataVal * 1.45;
+  const yMax = Math.max(1, showTargetLine ? Math.max(maxDataVal, evo.targetNi) : maxDataVal);
+  const yMaxNice = Math.ceil(yMax * 1.08);
+
+  const xAt = (idx: number) =>
+    pts.length <= 1 ? padL : padL + (idx / (pts.length - 1)) * plotW;
+  const yAt = (val: number) => padT + plotH - (Math.min(val, yMaxNice) / yMaxNice) * plotH;
+
+  const buildPolyline = (getter: (p: (typeof pts)[number]) => number) =>
+    pts.map((p, i) => `${xAt(i).toFixed(1)},${yAt(getter(p)).toFixed(1)}`).join(' ');
+
+  const paidLine = buildPolyline((p) => p.cumulativeNi);
+  const valLine = buildPolyline((p) => p.cumulativeValidated);
+  const admLine = buildPolyline((p) => p.cumulativeAdmitted);
+  const paidArea =
+    pts.length > 1
+      ? `${padL},${(padT + plotH).toFixed(1)} ${paidLine} ${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)}`
+      : '';
+
+  const dailyValueOf = (p: (typeof pts)[number]) =>
+    dailyMetric === 'paid' ? p.paid : dailyMetric === 'validated' ? p.validated : p.admitted;
+  const maxDaily = Math.max(1, ...pts.map(dailyValueOf));
+  const dailyBarColor =
+    dailyMetric === 'paid'
+      ? 'bg-[#256cc8]/85 hover:bg-[#1764ce]'
+      : dailyMetric === 'validated'
+        ? 'bg-[#0e9488]/85 hover:bg-[#0b7a70]'
+        : 'bg-[#13835c]/85 hover:bg-[#0e6a4a]';
+  const dailyMetricLabel =
+    dailyMetric === 'paid'
+      ? 'Venta (NI)'
+      : dailyMetric === 'validated'
+        ? 'Validación (V+A)'
+        : 'Admisión';
+
+  const handleSvgPointer = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!pts.length) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / rect.width) * svgW;
+    const clamped = Math.max(padL, Math.min(padL + plotW, relX));
+    const idx = Math.round(((clamped - padL) / plotW) * (pts.length - 1));
+    setHoverIdx(Math.max(0, Math.min(pts.length - 1, idx)));
+  };
+
+  const yTicks = [0, Math.round(yMaxNice / 2), yMaxNice];
 
   return (
     <Panel
-      title={`Evolución diaria (${windowDays} días), meta y proyección`}
-      subtitle={`Corte: ${cutLbl} · Método: ${evo.projectionMethod}`}
+      title={`Evolución de venta, validación y admisión (${windowDays} días)`}
+      subtitle={`${scopeLabel ? `${scopeLabel} · ` : ''}Corte: ${cutLbl} · ${evo.projectionMethod}`}
       action={
-        <SegmentedControl
-          ariaLabel="Ventana de evolución diaria"
-          value={String(windowDays)}
-          onChange={(v) => setWindowDays(v === '30' ? 30 : 90)}
-          options={[
-            { value: '30', label: '30 días' },
-            { value: '90', label: '90 días' },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl
+            ariaLabel="Modo de gráfica de evolución"
+            value={chartMode}
+            onChange={(v) => {
+              setChartMode(v === 'daily' ? 'daily' : 'cumulative');
+              setHoverIdx(null);
+            }}
+            options={[
+              { value: 'cumulative', label: 'Acumulado' },
+              { value: 'daily', label: 'Diario' },
+            ]}
+          />
+          <SegmentedControl
+            ariaLabel="Ventana de evolución diaria"
+            value={String(windowDays)}
+            onChange={(v) => {
+              setWindowDays(v === '30' ? 30 : 90);
+              setHoverIdx(null);
+            }}
+            options={[
+              { value: '30', label: '30 días' },
+              { value: '90', label: '90 días' },
+            ]}
+          />
+        </div>
       }
     >
       <div className="mb-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         <div className="rounded-[9px] border border-[#e4ebf3] bg-[#f8fbff] p-3">
-          <span className="block text-[11px] font-semibold text-[#5f7286]">Base NI actual</span>
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#5f7286]">
+            <span className="h-2 w-2 rounded-[2px] bg-[#1d65bd]" />
+            Venta (Base NI)
+          </span>
           <strong className="mt-0.5 block text-[20px] font-extrabold tabular-nums text-[#13283d]">
             {fmt(evo.currentNi)}
           </strong>
-          <small className="text-[11px] text-[#5f7286]">
+          <small className="text-[11px] tabular-nums text-[#5f7286]">
             {evo.deltaVsPreviousCut !== null
-              ? `Delta vs. corte previo: ${evo.deltaVsPreviousCut >= 0 ? '+' : ''}${fmt(evo.deltaVsPreviousCut)}`
-              : 'Sin corte previo comparable'}
+              ? `Delta corte: ${evo.deltaVsPreviousCut >= 0 ? '+' : ''}${fmt(evo.deltaVsPreviousCut)} · ${evo.dailyPace14d}/día`
+              : `+${fmt(evo.recentPaid14d)} en 14 d · ${evo.dailyPace14d}/día`}
           </small>
         </div>
-        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#fafcfe] p-3">
-          <span className="block text-[11px] font-semibold text-[#5f7286]">Meta acumulada</span>
-          <strong className="mt-0.5 block text-[20px] font-extrabold tabular-nums text-[#1764ce]">
-            {fmt(evo.targetNi)}
-          </strong>
-          <small className="text-[11px] tabular-nums text-[#5f7286]">
-            Avance {pct(evo.currentNi, evo.targetNi || 1)}
-          </small>
-        </div>
-        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#fafcfe] p-3">
-          <span className="block text-[11px] font-semibold text-[#5f7286]">Faltantes a meta</span>
-          <strong
-            className={`mt-0.5 block text-[20px] font-extrabold tabular-nums ${
-              evo.gapToTarget > 0 ? 'text-[#b56d12]' : 'text-[#13705c]'
-            }`}
-          >
-            {fmt(evo.gapToTarget)}
-          </strong>
-          <small className="text-[11px] tabular-nums text-[#5f7286]">
-            Ritmo {evo.dailyPace14d} NI/día (últ. {evo.projectionWindowDays} d)
-          </small>
-        </div>
-        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#f7fcf9] p-3">
-          <span className="block text-[11px] font-semibold text-[#5f7286]">
-            Proyección (+{evo.horizonDays} días)
+
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#f7fcfc] p-3">
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#5f7286]">
+            <span className="h-2 w-2 rounded-[2px] bg-[#0e9488]" />
+            Validación (V + A)
           </span>
-          <strong className="mt-0.5 block text-[20px] font-extrabold tabular-nums text-[#13705c]">
-            {fmt(evo.projectedEndOfCycle)}
-          </strong>
+          <div className="mt-0.5 flex items-baseline gap-1.5">
+            <strong className="text-[20px] font-extrabold tabular-nums text-[#0b7a70]">
+              {fmt(evo.currentValidated)}
+            </strong>
+            <span className="text-[12px] font-bold tabular-nums text-[#0e9488]">
+              {pct(evo.currentValidated, evo.currentNi)}
+            </span>
+          </div>
           <small className="text-[11px] tabular-nums text-[#5f7286]">
-            Cobertura proyectada {pct(evo.projectedEndOfCycle, evo.targetNi || 1)}
+            +{fmt(evo.recentValidated14d)} en 14 d · {evo.dailyValidatedPace14d}/día
+          </small>
+        </div>
+
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#f7fcf9] p-3">
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#5f7286]">
+            <span className="h-2 w-2 rounded-[2px] bg-[#13835c]" />
+            Admisión
+          </span>
+          <div className="mt-0.5 flex items-baseline gap-1.5">
+            <strong className="text-[20px] font-extrabold tabular-nums text-[#13705c]">
+              {fmt(evo.currentAdmitted)}
+            </strong>
+            <span className="text-[12px] font-bold tabular-nums text-[#13835c]">
+              {pct(evo.currentAdmitted, evo.currentNi)}
+            </span>
+          </div>
+          <small className="text-[11px] tabular-nums text-[#5f7286]">
+            +{fmt(evo.recentAdmitted14d)} en 14 d · {evo.dailyAdmittedPace14d}/día
+          </small>
+        </div>
+
+        <div className="rounded-[9px] border border-[#e4ebf3] bg-[#fafcfe] p-3">
+          <span className="block text-[11px] font-semibold text-[#5f7286]">
+            Meta y proyección (+{evo.horizonDays} d)
+          </span>
+          <div className="mt-0.5 flex items-baseline gap-1.5">
+            <strong className="text-[20px] font-extrabold tabular-nums text-[#1764ce]">
+              {fmt(evo.projectedEndOfCycle)}
+            </strong>
+            {evo.targetNi > 0 && (
+              <span className="text-[11.5px] font-semibold tabular-nums text-[#52657b]">
+                / meta {fmt(evo.targetNi)}
+              </span>
+            )}
+          </div>
+          <small className="text-[11px] tabular-nums text-[#5f7286]">
+            {evo.targetNi > 0
+              ? evo.gapToTarget > 0
+                ? `Avance ${pct(evo.currentNi, evo.targetNi)} · Faltan ${fmt(evo.gapToTarget)}`
+                : `Meta cubierta (${pct(evo.currentNi, evo.targetNi)})`
+              : 'Sin meta asignada para esta selección'}
           </small>
         </div>
       </div>
 
-      {/* Compact daily bar sparkline */}
-      <div className="rounded-[9px] border border-[#e8eef5] bg-[#fbfdff] px-3 pt-3 pb-2">
-        <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5f7286]">
-          <span>Altas/pagos NI diarios por fecha</span>
-          <span className="tabular-nums">Pico diario: {fmt(maxDaily)} NI</span>
+      {/* Interactive Chart Card */}
+      <div className="rounded-[9px] border border-[#e8eef5] bg-[#fbfdff] px-3 pt-2.5 pb-2.5">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+          {chartMode === 'cumulative' ? (
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[#455a70]">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <span className="h-[2.5px] w-3.5 rounded-full bg-[#1d65bd]" />
+                Venta (NI)
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <span className="h-[2.5px] w-3.5 rounded-full bg-[#0e9488]" />
+                Validación (V+A)
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <span className="h-[2.5px] w-3.5 rounded-full bg-[#13835c]" />
+                Admisión
+              </span>
+              {showTargetLine && (
+                <span className="inline-flex items-center gap-1.5 text-[#6d8094]">
+                  <span className="w-3.5 border-t border-dashed border-[#7c90a6]" />
+                  Meta ({fmt(evo.targetNi)})
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[#5f7286]">Altas diarias de:</span>
+              {(
+                [
+                  ['paid', 'Venta'],
+                  ['validated', 'Validación'],
+                  ['admitted', 'Admisión'],
+                ] as const
+              ).map(([key, lbl]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={dailyMetric === key}
+                  onClick={() => setDailyMetric(key)}
+                  className={`rounded-[6px] border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    dailyMetric === key
+                      ? 'border-[#1764ce] bg-[#eff5fd] text-[#1055b7]'
+                      : 'border-[#dce5ef] bg-white text-[#52657b] hover:bg-[#f4f8fd]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="text-[11px] tabular-nums text-[#52657b]">
+            {activePoint ? (
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <b className="text-[#13283d]">{activePoint.label}</b>
+                <span className="text-[#1d65bd]">
+                  Venta: <b>{fmt(activePoint.cumulativeNi)}</b>
+                  {activePoint.paid > 0 ? ` (+${activePoint.paid})` : ''}
+                </span>
+                <span className="text-[#0b7a70]">
+                  Val.: <b>{fmt(activePoint.cumulativeValidated)}</b>
+                  {activePoint.validated > 0 ? ` (+${activePoint.validated})` : ''}
+                </span>
+                <span className="text-[#13705c]">
+                  Adm.: <b>{fmt(activePoint.cumulativeAdmitted)}</b>
+                  {activePoint.admitted > 0 ? ` (+${activePoint.admitted})` : ''}
+                </span>
+              </span>
+            ) : chartMode === 'cumulative' ? (
+              <span>Pasa el cursor sobre la gráfica para ver el corte de cada fecha</span>
+            ) : (
+              <span>
+                Pico diario ({dailyMetricLabel}): <b>{fmt(maxDaily)}</b>
+              </span>
+            )}
+          </div>
         </div>
-        <div
-          className="flex h-[74px] items-end gap-[2px] overflow-hidden"
-          role="img"
-          aria-label={`Serie diaria de ${windowDays} días con pico de ${maxDaily} registros`}
-        >
-          {evo.points.map((pt) => {
-            const hPct = Math.max(4, Math.round((pt.paid / maxDaily) * 100));
-            return (
+
+        {pts.length > 0 && evo.currentNi > 0 ? (
+          chartMode === 'cumulative' ? (
+            <div>
+              <svg
+                viewBox={`0 0 ${svgW} ${svgH}`}
+                className="block h-auto w-full select-none"
+                role="img"
+                aria-label={`Evolución acumulada de venta, validación y admisión en ${windowDays} días`}
+                onMouseMove={handleSvgPointer}
+                onMouseLeave={() => setHoverIdx(null)}
+              >
+                <defs>
+                  <linearGradient id="utcVentaArea" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#1d65bd" stopOpacity="0.14" />
+                    <stop offset="100%" stopColor="#1d65bd" stopOpacity="0.01" />
+                  </linearGradient>
+                </defs>
+
+                {yTicks.map((t) => {
+                  const y = yAt(t);
+                  return (
+                    <g key={t}>
+                      <line
+                        x1={padL}
+                        y1={y}
+                        x2={padL + plotW}
+                        y2={y}
+                        stroke="#e6edf5"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={padL - 8}
+                        y={y + 3.5}
+                        textAnchor="end"
+                        fill="#7a8fa6"
+                        fontSize="10.5"
+                        fontFamily="system-ui, sans-serif"
+                      >
+                        {fmt(t)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {showTargetLine && (
+                  <g>
+                    <line
+                      x1={padL}
+                      y1={yAt(evo.targetNi)}
+                      x2={padL + plotW}
+                      y2={yAt(evo.targetNi)}
+                      stroke="#7c90a6"
+                      strokeWidth="1.2"
+                      strokeDasharray="4 4"
+                    />
+                  </g>
+                )}
+
+                {paidArea && <polygon points={paidArea} fill="url(#utcVentaArea)" />}
+                <polyline
+                  fill="none"
+                  stroke="#1d65bd"
+                  strokeWidth="2.2"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={paidLine}
+                />
+                <polyline
+                  fill="none"
+                  stroke="#0e9488"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={valLine}
+                />
+                <polyline
+                  fill="none"
+                  stroke="#13835c"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={admLine}
+                />
+
+                {hoverIdx !== null && activePoint && (
+                  <g>
+                    <line
+                      x1={xAt(hoverIdx)}
+                      y1={padT}
+                      x2={xAt(hoverIdx)}
+                      y2={padT + plotH}
+                      stroke="#94a3b8"
+                      strokeWidth="1"
+                      strokeDasharray="3 3"
+                    />
+                    <circle
+                      cx={xAt(hoverIdx)}
+                      cy={yAt(activePoint.cumulativeNi)}
+                      r="4"
+                      fill="#1d65bd"
+                      stroke="#ffffff"
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx={xAt(hoverIdx)}
+                      cy={yAt(activePoint.cumulativeValidated)}
+                      r="3.8"
+                      fill="#0e9488"
+                      stroke="#ffffff"
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx={xAt(hoverIdx)}
+                      cy={yAt(activePoint.cumulativeAdmitted)}
+                      r="3.8"
+                      fill="#13835c"
+                      stroke="#ffffff"
+                      strokeWidth="1.5"
+                    />
+                  </g>
+                )}
+
+                {pts.length > 1 && (
+                  <g fill="#6d8094" fontSize="10.5" fontFamily="system-ui, sans-serif">
+                    <text x={padL} y={svgH - 6} textAnchor="start">
+                      {pts[0].label}
+                    </text>
+                    <text x={padL + plotW / 2} y={svgH - 6} textAnchor="middle">
+                      {pts[Math.floor(pts.length / 2)].label}
+                    </text>
+                    <text x={padL + plotW} y={svgH - 6} textAnchor="end">
+                      {pts[pts.length - 1].label}
+                    </text>
+                  </g>
+                )}
+              </svg>
+            </div>
+          ) : (
+            <div>
               <div
-                key={pt.day}
-                title={`${pt.label}: ${pt.paid} pagados · ${pt.admitted} admitidos · acum. ${pt.cumulativeNi}`}
-                className="flex-1 rounded-t-[2px] bg-[#2a73d1]/80 transition-colors hover:bg-[#1764ce]"
-                style={{ height: `${pt.paid > 0 ? hPct : 3}%` }}
-              />
-            );
-          })}
-        </div>
-        {evo.points.length > 1 && (
-          <div className="mt-1.5 flex items-center justify-between text-[10.5px] tabular-nums text-[#6d8094]">
-            <span>{evo.points[0].label}</span>
-            <span>{evo.points[Math.floor(evo.points.length / 2)].label}</span>
-            <span>{evo.points[evo.points.length - 1].label}</span>
+                className="flex h-[112px] items-end gap-[2px] overflow-hidden"
+                role="img"
+                aria-label={`Serie diaria de ${dailyMetricLabel} en ${windowDays} días con pico de ${maxDaily}`}
+                onMouseLeave={() => setHoverIdx(null)}
+              >
+                {pts.map((pt, idx) => {
+                  const val = dailyValueOf(pt);
+                  const hPct = Math.max(4, Math.round((val / maxDaily) * 100));
+                  return (
+                    <div
+                      key={pt.day}
+                      onMouseEnter={() => setHoverIdx(idx)}
+                      title={`${pt.label}: Venta +${pt.paid} · Validación +${pt.validated} · Admisión +${pt.admitted}`}
+                      className={`flex-1 rounded-t-[2px] transition-colors ${
+                        val > 0 ? dailyBarColor : 'bg-[#dce5ef]'
+                      }`}
+                      style={{ height: `${val > 0 ? hPct : 3}%` }}
+                    />
+                  );
+                })}
+              </div>
+              {pts.length > 1 && (
+                <div className="mt-1.5 flex items-center justify-between text-[10.5px] tabular-nums text-[#6d8094]">
+                  <span>{pts[0].label}</span>
+                  <span>{pts[Math.floor(pts.length / 2)].label}</span>
+                  <span>{pts[pts.length - 1].label}</span>
+                </div>
+              )}
+            </div>
+          )
+        ) : (
+          <div className="py-6 text-center text-[12.5px] text-[#5f7286]">
+            Sin registros NI en la selección actual para graficar evolución.
           </div>
         )}
       </div>
@@ -599,6 +941,7 @@ export function DirectorHomeView({
   teamTasks,
   tickets,
   cutHistory = [],
+  campusModules,
   onEventChange,
   onFiltersChange,
   onClearFilters,
@@ -625,6 +968,7 @@ export function DirectorHomeView({
   teamTasks: Record<string, TeamTask>;
   tickets: Ticket[];
   cutHistory?: CutRecord[];
+  campusModules?: CampusRolloutConfig;
   onEventChange: (e: string) => void;
   onFiltersChange: (f: Filters) => void;
   onClearFilters: () => void;
@@ -647,6 +991,10 @@ export function DirectorHomeView({
 }) {
   const [quickQuery, setQuickQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+
+  const attModule = evaluateCampusModule(campusModules, 'attendance');
+  const pvModule = evaluateCampusModule(campusModules, 'postventa');
+  const attendanceEnabled = attModule.enabled;
 
   const admitted = rows.filter((r) => getPvStatus(r, pvDemoContact) === 'Admitido').length;
   const validated = rows.filter((r) => getPvStatus(r, pvDemoContact) === 'Validado').length;
@@ -750,10 +1098,14 @@ export function DirectorHomeView({
         <div className="flex flex-col justify-between gap-3">
           <div>
             <h2 className="m-0 text-[16px] font-bold tracking-[-0.01em] text-[#13283d]">
-              Buscar alumno o iniciar pase de lista
+              {attendanceEnabled
+                ? 'Buscar alumno o iniciar pase de lista'
+                : 'Buscar alumno o registrar contacto previo'}
             </h2>
             <p className="mt-0.5 mb-0 text-[12.5px] text-[#5f7286]">
-              Escribe matrícula o nombre para abrir su ficha 360° o confirmar asistencia al instante.
+              {attendanceEnabled
+                ? 'Escribe matrícula o nombre para abrir su ficha 360° o confirmar asistencia al instante.'
+                : 'Escribe matrícula o nombre para abrir su ficha 360° y dar seguimiento previo al inicio de clases.'}
             </p>
 
             <form onSubmit={handleQuickSearch} className="relative mt-3 flex flex-wrap gap-2">
@@ -800,7 +1152,14 @@ export function DirectorHomeView({
                           const dirVal = r.att[ev]?.director || 'Pendiente';
                           const eligible =
                             !r.recompra &&
-                            isEligibleForCapture(calendarRules, r, ev, 'director');
+                            isEligibleForCapture(
+                              calendarRules,
+                              r,
+                              ev,
+                              'director',
+                              undefined,
+                              campusModules,
+                            );
                           return (
                             <li
                               key={r.opp}
@@ -877,12 +1236,30 @@ export function DirectorHomeView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button variant="primary" onClick={() => onRouteAttendance('Todos', 'director')}>
-              <CheckSquare className="h-4 w-4" /> Pasar lista ({ev})
-            </Button>
-            <Button onClick={onOpenBulk}>
-              <Upload className="h-4 w-4" /> Pegar matrículas
-            </Button>
+            {attendanceEnabled ? (
+              <>
+                <Button variant="primary" onClick={() => onRouteAttendance('Todos', 'director')}>
+                  <CheckSquare className="h-4 w-4" /> Pasar lista ({ev})
+                </Button>
+                <Button onClick={onOpenBulk}>
+                  <Upload className="h-4 w-4" /> Pegar matrículas
+                </Button>
+              </>
+            ) : (
+              <>
+                {pvModule.enabled && (
+                  <Button variant="primary" onClick={() => onOpenPostventa()}>
+                    <Headphones className="h-4 w-4" /> Avance postventa y contacto
+                  </Button>
+                )}
+                <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#edd8b4] bg-[#fffaf0] px-3 py-1.5 text-[12px] font-semibold text-[#8c5a0c]">
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0" />
+                  {attModule.status === 'Programado'
+                    ? `Captura de asistencia habilita el ${attModule.shortDateLabel}`
+                    : 'Captura de asistencia deshabilitada por Administración'}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -890,12 +1267,20 @@ export function DirectorHomeView({
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[#5f7286]">
-                Evento activo
+                {attendanceEnabled ? 'Evento activo' : 'Etapa 2 · Asistencia'}
               </span>
               <strong className="mt-0.5 block text-[16px] font-bold text-[#13283d]">{ev}</strong>
             </div>
             <StatusBadge
-              value={windowInfo.status === 'Parcial' ? 'Programada' : windowInfo.status}
+              value={
+                !attendanceEnabled
+                  ? attModule.status === 'Programado'
+                    ? 'Programada'
+                    : 'Cerrada'
+                  : windowInfo.status === 'Parcial'
+                    ? 'Programada'
+                    : windowInfo.status
+              }
             />
           </div>
 
@@ -909,7 +1294,11 @@ export function DirectorHomeView({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2eaf3] pt-2 text-[12px] text-[#465e77]">
             <span className="inline-flex items-center gap-1.5">
               <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#1764ce]" />
-              {windowInfo.summaryText}
+              {attendanceEnabled
+                ? windowInfo.summaryText
+                : attModule.status === 'Programado'
+                  ? `Habilita el ${attModule.shortDateLabel} (en ${attModule.daysUntil} ${attModule.daysUntil === 1 ? 'día' : 'días'})`
+                  : 'Módulo deshabilitado por Administración'}
             </span>
             <button
               type="button"
@@ -966,7 +1355,11 @@ export function DirectorHomeView({
 
         <button
           type="button"
-          onClick={() => onRouteAttendance('Todos', 'director')}
+          onClick={() =>
+            attModule.visibleToCampus
+              ? onRouteAttendance('Todos', 'director')
+              : onOpenPostventa()
+          }
           className="flex flex-col justify-between gap-2 rounded-[12px] border border-[#e2e9f0] bg-white p-4 text-left shadow-[0_2px_10px_rgba(19,40,61,0.04)] transition-colors hover:border-[#8cc7b4]"
         >
           <div className="flex items-baseline justify-between gap-2">
@@ -975,26 +1368,52 @@ export function DirectorHomeView({
             </span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#8ea2b8]" />
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
-              {pct(dirYes, rows.length)}
-            </strong>
-            <span className="text-[12px] font-bold tabular-nums text-[#0f9f89]">
-              {fmt(dirYes)} de {fmt(rows.length)}
-            </span>
-          </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#dcedea]">
-            <div
-              className="h-full rounded-full bg-[#0f9f89] transition-all"
-              style={{ width: `${attendancePct}%` }}
-            />
-          </div>
-          <small className="text-[11.5px] tabular-nums text-[#5f7286]">
-            Director {fmt(dirYes)} · Biométrico {fmt(bioYes)} ({pct(bioYes, rows.length)})
-          </small>
-          <span className="text-[10px] text-[#7a8fa6]">
-            Corte: {cutLbl} · Evidencias separadas
-          </span>
+          {attendanceEnabled ? (
+            <>
+              <div className="flex items-baseline justify-between gap-2">
+                <strong className="text-[26px] font-extrabold leading-none tracking-[-0.03em] tabular-nums text-[#13283d]">
+                  {pct(dirYes, rows.length)}
+                </strong>
+                <span className="text-[12px] font-bold tabular-nums text-[#0f9f89]">
+                  {fmt(dirYes)} de {fmt(rows.length)}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#dcedea]">
+                <div
+                  className="h-full rounded-full bg-[#0f9f89] transition-all"
+                  style={{ width: `${attendancePct}%` }}
+                />
+              </div>
+              <small className="text-[11.5px] tabular-nums text-[#5f7286]">
+                Director {fmt(dirYes)} · Biométrico {fmt(bioYes)} ({pct(bioYes, rows.length)})
+              </small>
+              <span className="text-[10px] text-[#7a8fa6]">
+                Corte: {cutLbl} · Evidencias separadas
+              </span>
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline justify-between gap-2">
+                <strong className="text-[20px] font-extrabold leading-tight tracking-[-0.02em] text-[#92600d]">
+                  {attModule.status === 'Programado' ? 'Programada' : 'Inactiva'}
+                </strong>
+                {attModule.status === 'Programado' && (
+                  <span className="text-[12px] font-bold tabular-nums text-[#92600d]">
+                    {attModule.compactDateLabel}
+                  </span>
+                )}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#f4ebd8]" />
+              <small className="text-[11.5px] text-[#5f7286]">
+                {attModule.status === 'Programado'
+                  ? `Captura habilitada el ${attModule.shortDateLabel}`
+                  : 'Módulo oculto por Administración'}
+              </small>
+              <span className="text-[10px] text-[#7a8fa6]">
+                Etapa 2 · Activación controlada por Admin
+              </span>
+            </>
+          )}
         </button>
 
         <button
@@ -1060,38 +1479,65 @@ export function DirectorHomeView({
         subtitle="Prioridades accionables de tu campus; pulsa cualquier tarjeta para atenderla."
       >
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          <button
-            type="button"
-            onClick={() =>
-              onRouteAttendance(diffCount > 0 ? 'Discrepancias' : 'Falta director', 'director')
-            }
-            className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
-                <AlertTriangle
-                  className={`h-4 w-4 shrink-0 ${
-                    diffCount > 0 ? 'text-[#bf3f4a]' : 'text-[#13705c]'
+          {attendanceEnabled ? (
+            <button
+              type="button"
+              onClick={() =>
+                onRouteAttendance(diffCount > 0 ? 'Discrepancias' : 'Falta director', 'director')
+              }
+              className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#e2e9f0] bg-white p-3.5 text-left transition-colors hover:border-[#86b2e9] hover:bg-[#f6faff]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
+                  <AlertTriangle
+                    className={`h-4 w-4 shrink-0 ${
+                      diffCount > 0 ? 'text-[#bf3f4a]' : 'text-[#13705c]'
+                    }`}
+                  />
+                  Discrepancias
+                </span>
+                <span
+                  className={`rounded-[5px] px-2 py-0.5 text-[12px] font-extrabold tabular-nums ${
+                    diffCount > 0
+                      ? 'bg-[#fcecef] text-[#a82c3c]'
+                      : 'bg-[#e6f5ef] text-[#12664a]'
                   }`}
-                />
-                Discrepancias
-              </span>
-              <span
-                className={`rounded-[5px] px-2 py-0.5 text-[12px] font-extrabold tabular-nums ${
-                  diffCount > 0
-                    ? 'bg-[#fcecef] text-[#a82c3c]'
-                    : 'bg-[#e6f5ef] text-[#12664a]'
-                }`}
-              >
-                {fmt(diffCount)}
-              </span>
-            </div>
-            <small className="text-[11.5px] text-[#5f7286]">
-              {missDir > 0
-                ? `Director vs. Bio · ${fmt(missDir)} sin captura director`
-                : 'Director vs. evidencia biométrica'}
-            </small>
-          </button>
+                >
+                  {fmt(diffCount)}
+                </span>
+              </div>
+              <small className="text-[11.5px] text-[#5f7286]">
+                {missDir > 0
+                  ? `Director vs. Bio · ${fmt(missDir)} sin captura director`
+                  : 'Director vs. evidencia biométrica'}
+              </small>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                attModule.visibleToCampus
+                  ? onRouteAttendance('Todos', 'director')
+                  : onOpenPostventa()
+              }
+              className="flex flex-col justify-between gap-2 rounded-[10px] border border-[#edd8b4] bg-[#fffcf5] p-3.5 text-left transition-colors hover:border-[#d6b274]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#13283d]">
+                  <CalendarDays className="h-4 w-4 shrink-0 text-[#b56d12]" />
+                  Asistencia
+                </span>
+                <span className="rounded-[5px] bg-[#fff4dd] px-2 py-0.5 text-[11px] font-extrabold text-[#92600d]">
+                  {attModule.status === 'Programado' ? attModule.compactDateLabel : 'Inactiva'}
+                </span>
+              </div>
+              <small className="text-[11.5px] text-[#5f7286]">
+                {attModule.status === 'Programado'
+                  ? `Se habilita el ${attModule.shortDateLabel} · Etapa 2`
+                  : 'Módulo deshabilitado por Administración'}
+              </small>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1194,32 +1640,34 @@ export function DirectorHomeView({
         </div>
       </Panel>
 
-      {/* 5. Operational Charts */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
-        <Panel
-          title="Asistencia por turno"
-          subtitle="Pulsa un turno para abrir su lista de asistencia."
-        >
-          <ChartLegend labels={['Director', 'Biométrico']} />
-          <BarChart
-            rows={buildSourceBars(rows, ev, 'turn', (turn) =>
-              onRouteAttendance('Todos', 'director', '', { turn: [turn] }),
-            )}
-            max={100}
-            unit="%"
-          />
-        </Panel>
+      {/* 5. Operational Charts (only rendered once attendance capture stage is active) */}
+      {attendanceEnabled && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
+          <Panel
+            title="Asistencia por turno"
+            subtitle="Pulsa un turno para abrir su lista de asistencia."
+          >
+            <ChartLegend labels={['Director', 'Biométrico']} />
+            <BarChart
+              rows={buildSourceBars(rows, ev, 'turn', (turn) =>
+                onRouteAttendance('Todos', 'director', '', { turn: [turn] }),
+              )}
+              max={100}
+              unit="%"
+            />
+          </Panel>
 
-        <Panel
-          title="¿Qué debemos revisar?"
-          subtitle="Compara las dos fuentes sin modificar los registros biométricos."
-        >
-          <DonutChart
-            rows={buildCompareSlices(rows, ev, (f) => onRouteAttendance(f, 'director'))}
-            centerLabel="NI"
-          />
-        </Panel>
-      </div>
+          <Panel
+            title="¿Qué debemos revisar?"
+            subtitle="Compara las dos fuentes sin modificar los registros biométricos."
+          >
+            <DonutChart
+              rows={buildCompareSlices(rows, ev, (f) => onRouteAttendance(f, 'director'))}
+              centerLabel="NI"
+            />
+          </Panel>
+        </div>
+      )}
     </div>
   );
 }

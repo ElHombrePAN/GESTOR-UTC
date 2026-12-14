@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Archive,
+  CalendarClock,
   CalendarPlus,
+  Check,
   Database,
   Download,
   FileSpreadsheet,
+  Lock,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Upload,
   UserPlus,
 } from 'lucide-react';
@@ -21,13 +25,29 @@ import {
   StatusBadge,
 } from '../components/ui.tsx';
 import { estimateLocalStorageBudget } from '../lib/api.ts';
-import { fmt, isTaskClosed, pct, rate1, visibleClosedBy } from '../lib/domain.ts';
-import { DIRECTOR_CAMPUS, formatDateMX, formatDayMX } from '../lib/seed.ts';
+import {
+  CAMPUS_MODULE_ORDER,
+  evaluateCampusModule,
+  fmt,
+  isTaskClosed,
+  pct,
+  rate1,
+  visibleClosedBy,
+} from '../lib/domain.ts';
+import {
+  createDefaultCampusModules,
+  DIRECTOR_CAMPUS,
+  formatDateMX,
+  formatDayMX,
+} from '../lib/seed.ts';
 import type {
   AttendanceBatch,
   AttendanceLog,
   CalendarRule,
   CampusGoal,
+  CampusModuleId,
+  CampusModuleMode,
+  CampusRolloutConfig,
   CatalogStore,
   CutRecord,
   CutSnapshot,
@@ -45,15 +65,20 @@ import type {
 export function CalendarView({
   role,
   calendarRules,
+  campusModules,
   onEditRule,
   onNewEvent,
+  onNavigate,
 }: {
   role: RoleId;
   calendarRules: CalendarRule[];
+  campusModules?: CampusRolloutConfig;
   onEditRule: (ruleId?: string) => void;
   onNewEvent: () => void;
+  onNavigate?: (p: PageId) => void;
 }) {
   const today = formatDayMX(new Date());
+  const attGate = evaluateCampusModule(campusModules, 'attendance', today);
   const visible = calendarRules.filter(
     (c) => role !== 'director' || c.campus === 'Todos' || c.campus === DIRECTOR_CAMPUS,
   );
@@ -83,6 +108,30 @@ export function CalendarView({
           ) : undefined
         }
       />
+
+      {role === 'admin' && onNavigate && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#dce6f2] bg-[#f4f8fd] px-4 py-3 text-[12.5px] text-[#28486b]">
+          <div className="flex flex-wrap items-center gap-2">
+            <CalendarClock className="h-4 w-4 shrink-0 text-[#1764ce]" />
+            <span>
+              Módulo <b>Captura de asistencia</b> para campus:{' '}
+              {attGate.status === 'Activo' ? (
+                <b className="text-[#12664a]">Habilitado hoy</b>
+              ) : attGate.status === 'Programado' ? (
+                <b className="text-[#92600d]">
+                  Programado a partir del {attGate.shortDateLabel} (faltan {attGate.daysUntil}{' '}
+                  {attGate.daysUntil === 1 ? 'día' : 'días'})
+                </b>
+              ) : (
+                <b className="text-[#a82c3c]">Oculto para campus</b>
+              )}
+            </span>
+          </div>
+          <Button size="sm" onClick={() => onNavigate('admin')}>
+            <SlidersHorizontal className="h-3.5 w-3.5" /> Ajustar etapas de campus
+          </Button>
+        </div>
+      )}
 
       <NoticeBox className="mb-4">
         Regla específica prevalece sobre regla general. La demo inicia con ventanas abiertas para permitir las pruebas. El administrador puede corregir fuera de ventana; el director no.
@@ -672,6 +721,8 @@ export function AdminView({
   goals = [],
   datasetMode = 'pilot',
   officialSource,
+  campusModules,
+  onSaveCampusModules,
   onNewUser,
   onToggleUser,
   onResetUserPassword,
@@ -687,6 +738,10 @@ export function AdminView({
   goals?: CampusGoal[];
   datasetMode?: DatasetMode;
   officialSource: OfficialSource;
+  campusModules?: CampusRolloutConfig;
+  onSaveCampusModules?: (
+    modules: Record<CampusModuleId, { mode: CampusModuleMode; enableFrom: string }>,
+  ) => void;
   onNewUser: () => void;
   onToggleUser: (email: string, nextActive: boolean) => void;
   onResetUserPassword: () => void;
@@ -703,6 +758,85 @@ export function AdminView({
   const [catTab, setCatTab] = useState<'campuses' | keyof CatalogStore | 'goals'>('campuses');
   const [newLabel, setNewLabel] = useState('');
   const [newAliases, setNewAliases] = useState('');
+
+  const todayIso = formatDayMX(new Date());
+  const nextWeekIso = formatDayMX(new Date(Date.now() + 7 * 86400000));
+  const resolvedModules = campusModules || createDefaultCampusModules();
+
+  const [moduleDraft, setModuleDraft] = useState<
+    Record<CampusModuleId, { mode: CampusModuleMode; enableFrom: string }>
+  >(() =>
+    Object.fromEntries(
+      CAMPUS_MODULE_ORDER.map((id) => [
+        id,
+        { mode: resolvedModules[id].mode, enableFrom: resolvedModules[id].enableFrom },
+      ]),
+    ) as Record<CampusModuleId, { mode: CampusModuleMode; enableFrom: string }>,
+  );
+
+  useEffect(() => {
+    setModuleDraft(
+      Object.fromEntries(
+        CAMPUS_MODULE_ORDER.map((id) => [
+          id,
+          { mode: resolvedModules[id].mode, enableFrom: resolvedModules[id].enableFrom },
+        ]),
+      ) as Record<CampusModuleId, { mode: CampusModuleMode; enableFrom: string }>,
+    );
+  }, [campusModules]);
+
+  const isModulesDirty = CAMPUS_MODULE_ORDER.some(
+    (id) =>
+      moduleDraft[id].mode !== resolvedModules[id].mode ||
+      moduleDraft[id].enableFrom !== resolvedModules[id].enableFrom,
+  );
+
+  const previewConfig: CampusRolloutConfig = Object.fromEntries(
+    CAMPUS_MODULE_ORDER.map((id) => [
+      id,
+      {
+        ...resolvedModules[id],
+        mode: moduleDraft[id].mode,
+        enableFrom: moduleDraft[id].enableFrom,
+      },
+    ]),
+  ) as CampusRolloutConfig;
+
+  const evaluatedDraftList = CAMPUS_MODULE_ORDER.map((id) =>
+    evaluateCampusModule(previewConfig, id, todayIso),
+  );
+  const activeCountToday = evaluatedDraftList.filter((m) => m.enabled).length;
+
+  const applyStagePreset = (preset: 'preinicio' | 'clases') => {
+    if (preset === 'preinicio') {
+      setModuleDraft({
+        postventa: { mode: 'scheduled', enableFrom: todayIso },
+        documents: { mode: 'scheduled', enableFrom: todayIso },
+        students: { mode: 'scheduled', enableFrom: todayIso },
+        tickets: { mode: 'scheduled', enableFrom: todayIso },
+        attendance: { mode: 'scheduled', enableFrom: nextWeekIso },
+      });
+    } else {
+      setModuleDraft({
+        postventa: { mode: 'scheduled', enableFrom: todayIso },
+        documents: { mode: 'scheduled', enableFrom: todayIso },
+        students: { mode: 'scheduled', enableFrom: todayIso },
+        tickets: { mode: 'scheduled', enableFrom: todayIso },
+        attendance: { mode: 'scheduled', enableFrom: todayIso },
+      });
+    }
+  };
+
+  const handleResetModulesDraft = () => {
+    setModuleDraft(
+      Object.fromEntries(
+        CAMPUS_MODULE_ORDER.map((id) => [
+          id,
+          { mode: resolvedModules[id].mode, enableFrom: resolvedModules[id].enableFrom },
+        ]),
+      ) as Record<CampusModuleId, { mode: CampusModuleMode; enableFrom: string }>,
+    );
+  };
 
   const handleSaveCatalogItem = (e: React.FormEvent) => {
     e.preventDefault();
@@ -725,7 +859,7 @@ export function AdminView({
     <div>
       <PageHeader
         title="Administración"
-        subtitle="Control de cuentas, fuente oficial, catálogos multi-marca (21 planteles, alias de turnos/periodos) y escenario de datos."
+        subtitle="Etapas de despliegue para campus, control de cuentas, fuente oficial y catálogos institucionales."
         actions={
           <Button variant="primary" onClick={onNewUser}>
             <UserPlus className="h-4 w-4" /> Crear usuario
@@ -741,12 +875,174 @@ export function AdminView({
           tone="green"
         />
         <MetricCard
-          label="Planteles configurados"
-          value={campuses.length}
-          hint="Base histórica completa"
+          label="Módulos activos campus"
+          value={`${activeCountToday} / ${CAMPUS_MODULE_ORDER.length}`}
+          hint="Control exclusivo de Administrador"
           tone="blue"
         />
       </div>
+
+      {onSaveCampusModules && (
+        <Panel
+          title="Módulos y etapas de activación para campus"
+          subtitle="Define qué módulos ven los directores de campus y la fecha exacta en que se habilita la captura de asistencia. Ajustable únicamente por Administrador."
+          action={
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                onClick={() => applyStagePreset('preinicio')}
+                title="Mantiene abiertos los módulos de pre-inicio y programa Captura de asistencia para +7 días"
+              >
+                <CalendarClock className="h-3.5 w-3.5" /> Etapa 1: Pre-inicio
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => applyStagePreset('clases')}
+                title="Habilita todos los módulos para campus a partir de hoy"
+              >
+                <Check className="h-3.5 w-3.5" /> Etapa 2: Todo activo
+              </Button>
+            </div>
+          }
+        >
+          <div className="utc-scroll overflow-x-auto">
+            <table className="w-full border-collapse text-[12.5px]">
+              <thead>
+                <tr className="bg-[#f4f7fa] text-[10.5px] font-bold tracking-[0.04em] uppercase text-[#52657b]">
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left">
+                    Módulo y etapa
+                  </th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                    Disponibilidad campus
+                  </th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                    Habilitar a partir del
+                  </th>
+                  <th className="border-b border-[#edf1f5] px-3 py-2.5 text-left whitespace-nowrap">
+                    Estado hoy (campus)
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {evaluatedDraftList.map((mod) => {
+                  const isAttendance = mod.id === 'attendance';
+                  const draftItem = moduleDraft[mod.id];
+                  return (
+                    <tr
+                      key={mod.id}
+                      className={
+                        isAttendance
+                          ? 'bg-[#f7faff] hover:bg-[#eff5fd]'
+                          : 'hover:bg-[#f7faff]'
+                      }
+                    >
+                      <td className="border-b border-[#edf1f5] px-3 py-3 align-top">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-[#13283d]">{mod.label}</span>
+                          <span
+                            className={`rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                              isAttendance
+                                ? 'bg-[#e6f0fc] text-[#1764ce]'
+                                : 'bg-[#edf2f7] text-[#455a70]'
+                            }`}
+                          >
+                            {mod.phaseLabel}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11.5px] text-[#5f7286]">
+                          {mod.description}
+                        </div>
+                      </td>
+                      <td className="border-b border-[#edf1f5] px-3 py-3 align-middle whitespace-nowrap">
+                        <select
+                          aria-label={`Disponibilidad de ${mod.label} para campus`}
+                          value={draftItem.mode}
+                          onChange={(e) =>
+                            setModuleDraft((prev) => ({
+                              ...prev,
+                              [mod.id]: {
+                                ...prev[mod.id],
+                                mode: e.target.value as CampusModuleMode,
+                              },
+                            }))
+                          }
+                          className="rounded-[7px] border border-[#cbd7e3] bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-[#13283d]"
+                        >
+                          <option value="scheduled">Por fecha</option>
+                          <option value="enabled">Activo ahora</option>
+                          <option value="hidden">Oculto a campus</option>
+                        </select>
+                      </td>
+                      <td className="border-b border-[#edf1f5] px-3 py-3 align-middle whitespace-nowrap">
+                        {draftItem.mode === 'scheduled' ? (
+                          <input
+                            type="date"
+                            aria-label={`Fecha de habilitación para ${mod.label}`}
+                            value={draftItem.enableFrom}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!val) return;
+                              setModuleDraft((prev) => ({
+                                ...prev,
+                                [mod.id]: { ...prev[mod.id], enableFrom: val },
+                              }));
+                            }}
+                            className="rounded-[7px] border border-[#cbd7e3] bg-white px-2.5 py-1.5 text-[12.5px] tabular-nums text-[#13283d]"
+                          />
+                        ) : (
+                          <span className="text-[12px] text-[#7a8fa6]">
+                            {draftItem.mode === 'enabled' ? 'Sin fecha límite' : 'Bloqueado'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="border-b border-[#edf1f5] px-3 py-3 align-middle whitespace-nowrap">
+                        {mod.status === 'Activo' ? (
+                          <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#e6f5ef] px-2 py-0.5 text-[11.5px] font-bold text-[#12664a]">
+                            <Check className="h-3 w-3" /> Activo
+                          </span>
+                        ) : mod.status === 'Programado' ? (
+                          <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#fff4dd] px-2 py-0.5 text-[11.5px] font-bold text-[#92600d]">
+                            <CalendarClock className="h-3 w-3" />
+                            Programado · {mod.compactDateLabel} (en {mod.daysUntil} d)
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-[5px] bg-[#edf2f7] px-2 py-0.5 text-[11.5px] font-bold text-[#52657b]">
+                            <Lock className="h-3 w-3" /> Oculto
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#edf1f5] pt-3">
+            <span className="text-[12px] text-[#5f7286]">
+              Hoy ({todayIso}):{' '}
+              <b className="text-[#13283d]">
+                {activeCountToday} de {CAMPUS_MODULE_ORDER.length} módulos activos
+              </b>{' '}
+              para directores. El Administrador conserva acceso total siempre.
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {isModulesDirty && (
+                <Button size="sm" onClick={handleResetModulesDraft}>
+                  Descartar
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                disabled={!isModulesDirty}
+                onClick={() => onSaveCampusModules(moduleDraft)}
+              >
+                Guardar configuración para campus
+              </Button>
+            </div>
+          </div>
+        </Panel>
+      )}
 
       {onDatasetModeChange && (
         <Panel

@@ -4,6 +4,7 @@ import { BarChart, CHART_COLORS, ChartLegend, DonutChart } from '../components/C
 import { FilterDrawer } from '../components/FilterDrawer.tsx';
 import {
   Button,
+  CampusModuleGate,
   NoticeBox,
   PageHeader,
   Panel,
@@ -11,6 +12,7 @@ import {
 } from '../components/ui.tsx';
 import {
   compareAttendance,
+  evaluateCampusModule,
   fmt,
   formatTermsAcceptedLabel,
   getPvStatus,
@@ -28,15 +30,23 @@ import type {
   AttendanceQuickFilter,
   AttendanceSource,
   CalendarRule,
+  CampusGoal,
+  CampusRolloutConfig,
+  CutRecord,
   DocumentStatus,
   Filters,
+  PageId,
   PostventaStatus,
   RoleId,
   StudentRecord,
   TeamTask,
   ZoneName,
 } from '../lib/types.ts';
-import { CampusRankingTable, SourceMetricStrip } from './HomeViews.tsx';
+import {
+  CampusRankingTable,
+  EvolutionProjectionPanel,
+  SourceMetricStrip,
+} from './HomeViews.tsx';
 
 const PRIMARY_ATT_FILTERS: Array<[AttendanceQuickFilter, string]> = [
   ['Todos', 'Todos'],
@@ -603,6 +613,7 @@ export function AttendanceView({
   filters,
   campuses,
   calendarRules,
+  campusModules,
   attFilter,
   query,
   pageIdx,
@@ -623,6 +634,7 @@ export function AttendanceView({
   onOpenStudent,
   onNewTicket,
   onDrillCampus,
+  onNavigate,
 }: {
   role: RoleId;
   rows: StudentRecord[];
@@ -633,6 +645,7 @@ export function AttendanceView({
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
   calendarRules: CalendarRule[];
+  campusModules?: CampusRolloutConfig;
   attFilter: AttendanceQuickFilter;
   query: string;
   pageIdx: number;
@@ -653,7 +666,34 @@ export function AttendanceView({
   onOpenStudent: (studentId: string) => void;
   onNewTicket: (studentId: string) => void;
   onDrillCampus: (campus: string, attF: AttendanceQuickFilter) => void;
+  onNavigate?: (p: PageId) => void;
 }) {
+  if (role === 'director' && campusModules) {
+    const attGate = evaluateCampusModule(campusModules, 'attendance');
+    if (!attGate.enabled) {
+      const pvGate = evaluateCampusModule(campusModules, 'postventa');
+      return (
+        <CampusModuleGate
+          moduleLabel="Control de asistencia"
+          phaseLabel={attGate.phaseLabel}
+          shortDateLabel={attGate.shortDateLabel}
+          daysUntil={attGate.daysUntil}
+          description={
+            attGate.status === 'Programado'
+              ? `El pase de lista individual y la carga masiva de matrículas se habilitarán automáticamente el ${attGate.shortDateLabel}. Mientras tanto, puedes registrar el contacto previo con tus alumnos desde Avance postventa.`
+              : 'La captura de asistencia está deshabilitada temporalmente por Administración para los planteles.'
+          }
+          primaryActionLabel={pvGate.enabled ? 'Ir a Avance postventa y contacto' : undefined}
+          onPrimaryAction={
+            pvGate.enabled && onNavigate ? () => onNavigate('postventa') : undefined
+          }
+          secondaryActionLabel={onNavigate ? 'Volver a Mi campus' : undefined}
+          onSecondaryAction={onNavigate ? () => onNavigate('home') : undefined}
+        />
+      );
+    }
+  }
+
   const windowInfo =
     role === 'director'
       ? summarizeCampusEventWindow(calendarRules, DIRECTOR_CAMPUS, ev)
@@ -1650,6 +1690,8 @@ export function StudentsView({
   source,
   filters,
   campuses,
+  goals = [],
+  cutHistory = [],
   pvDemoContact,
   teamTasks,
   attFilter,
@@ -1673,6 +1715,8 @@ export function StudentsView({
   source: AttendanceSource;
   filters: Filters;
   campuses: Array<[string, ZoneName]>;
+  goals?: CampusGoal[];
+  cutHistory?: CutRecord[];
   pvDemoContact: Record<string, PostventaStatus>;
   teamTasks: Record<string, TeamTask>;
   attFilter: AttendanceQuickFilter;
@@ -1688,6 +1732,15 @@ export function StudentsView({
   onExportCsv: () => void;
   onExportRecompraCsv: () => void;
 }) {
+  const scopeLabel =
+    role === 'director'
+      ? `Campus ${DIRECTOR_CAMPUS}`
+      : filters.campus.length === 1
+        ? `Campus ${filters.campus[0]}`
+        : filters.zone.length === 1
+          ? `Zona ${filters.zone[0]}`
+          : undefined;
+
   return (
     <div>
       <PageHeader
@@ -1695,7 +1748,7 @@ export function StudentsView({
         subtitle={
           studentTab === 'ri'
             ? 'Consulta informativa de alumnos Recompra (RI) — fuera de métricas operativas NI'
-            : `Consulta 360° de inscripción, Postventa, documentos y asistencia · ${ev}`
+            : `Consulta 360° de venta, validación, admisión, documentos y asistencia · ${ev}`
         }
         actions={
           studentTab === 'ri' ? (
@@ -1753,27 +1806,37 @@ export function StudentsView({
       />
 
       {studentTab === 'ni' ? (
-        <Panel
-          title="Padrón 360° de Nuevo Ingreso (NI)"
-          subtitle="Vista consolidada de solo lectura. Abre la ficha del alumno para ver su historial, enviar avisos o levantar incidencias."
-        >
-          <DirectoryTableSection
+        <>
+          <EvolutionProjectionPanel
             rows={rows}
-            recompraRows={recompraRows}
-            ev={ev}
-            source={source}
-            role={role}
-            pvDemoContact={pvDemoContact}
-            teamTasks={teamTasks}
-            attFilter={attFilter}
-            query={query}
-            pageIdx={pageIdx}
-            onQueryChange={onQueryChange}
-            onAttFilterChange={onAttFilterChange}
-            onPageChange={onPageChange}
-            onOpenStudent={onOpenStudent}
+            goals={goals}
+            cutHistory={cutHistory}
+            scopeLabel={scopeLabel}
+            defaultMode="cumulative"
           />
-        </Panel>
+
+          <Panel
+            title="Padrón 360° de Nuevo Ingreso (NI)"
+            subtitle="Vista consolidada de solo lectura. Abre la ficha del alumno para ver su historial, enviar avisos o levantar incidencias."
+          >
+            <DirectoryTableSection
+              rows={rows}
+              recompraRows={recompraRows}
+              ev={ev}
+              source={source}
+              role={role}
+              pvDemoContact={pvDemoContact}
+              teamTasks={teamTasks}
+              attFilter={attFilter}
+              query={query}
+              pageIdx={pageIdx}
+              onQueryChange={onQueryChange}
+              onAttFilterChange={onAttFilterChange}
+              onPageChange={onPageChange}
+              onOpenStudent={onOpenStudent}
+            />
+          </Panel>
+        </>
       ) : (
         <Panel
           title="Alumnos de Recompra (RI)"

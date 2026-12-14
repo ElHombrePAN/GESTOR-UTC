@@ -366,6 +366,25 @@ export function isValidRoomPayload(kind: RoomEventKind, body: unknown): boolean 
         (b.who === undefined || isName(b.who))
       );
     }
+    if (b.op === 'campusModules') {
+      const mods = b.modules as Record<string, unknown> | undefined;
+      if (!mods || typeof mods !== 'object' || Array.isArray(mods)) return false;
+      const validIds = ['postventa', 'documents', 'students', 'tickets', 'attendance'];
+      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+      const entries = Object.entries(mods);
+      if (!entries.length) return false;
+      return entries.every(([id, raw]) => {
+        if (!validIds.includes(id) || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          return false;
+        }
+        const rule = raw as Record<string, unknown>;
+        return (
+          ['scheduled', 'enabled', 'hidden'].includes(String(rule.mode)) &&
+          typeof rule.enableFrom === 'string' &&
+          dateRe.test(rule.enableFrom)
+        );
+      });
+    }
     return false;
   }
 

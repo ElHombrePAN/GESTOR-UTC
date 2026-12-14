@@ -19,6 +19,7 @@ import {
   csvEncode,
   csvParse,
   EMPTY_FILTERS,
+  evaluateCampusModule,
   filterVisibleNotes,
   filterVisibleTaskHistory,
   findCampusPresenceMatches,
@@ -33,6 +34,8 @@ import {
   getTeamMembersForLeader,
   hasClosedNoticeHistory,
   IMPORT_FIELDS,
+  isCampusModuleActive,
+  isCampusPageVisible,
   isEligibleForCapture,
   isPageAllowed,
   isPostventaLocated,
@@ -1158,6 +1161,138 @@ test('Director pre-class contact tracking reconciles differences against Postven
     state.pvDemoContact,
   );
   assert.ok(zones.every((z) => z.pvLocatedRate > 0 && z.directorLocatedRate > 0));
+});
+
+test('computeDailyEvolutionAndProjection tracks cumulative Venta, Validación (V+A), and Admisión accurately across 30d/90d and Director campus scope', () => {
+  const fixedDate = new Date('2026-12-10T12:00:00Z');
+  const state = createSeedState(fixedDate);
+
+  // Director (Ecatepec) scope: 58 NI, 54 V+A, 48 Admitidos
+  const ecatepecRows = getFilteredRecords(state.records, 'director', EMPTY_FILTERS);
+  const evo90 = computeDailyEvolutionAndProjection(
+    ecatepecRows,
+    state.goals,
+    state.cutHistory,
+    90,
+    14,
+    fixedDate,
+  );
+  const evo30 = computeDailyEvolutionAndProjection(
+    ecatepecRows,
+    state.goals,
+    state.cutHistory,
+    30,
+    14,
+    fixedDate,
+  );
+
+  assert.equal(evo90.currentNi, 58);
+  assert.equal(evo90.currentValidated, 54);
+  assert.equal(evo90.currentAdmitted, 48);
+  assert.ok(evo90.targetNi > 0);
+  assert.equal(evo90.points.length, 90);
+  assert.equal(evo30.points.length, 30);
+
+  // Both 90d and 30d cumulative endpoints must land exactly on current totals (pre-window baseline preserved)
+  const last90 = evo90.points[evo90.points.length - 1];
+  const last30 = evo30.points[evo30.points.length - 1];
+  assert.equal(last90.cumulativeNi, evo90.currentNi);
+  assert.equal(last90.cumulativeValidated, evo90.currentValidated);
+  assert.equal(last90.cumulativeAdmitted, evo90.currentAdmitted);
+  assert.equal(last30.cumulativeNi, evo30.currentNi);
+  assert.equal(last30.cumulativeValidated, evo30.currentValidated);
+  assert.equal(last30.cumulativeAdmitted, evo30.currentAdmitted);
+
+  // Cumulative curves are non-decreasing and respect funnel order (Venta >= Validación >= Admisión)
+  for (let i = 0; i < evo90.points.length; i++) {
+    const p = evo90.points[i];
+    assert.ok(p.cumulativeNi >= p.cumulativeValidated);
+    assert.ok(p.cumulativeValidated >= p.cumulativeAdmitted);
+    if (i > 0) {
+      const prev = evo90.points[i - 1];
+      assert.ok(p.cumulativeNi >= prev.cumulativeNi);
+      assert.ok(p.cumulativeValidated >= prev.cumulativeValidated);
+      assert.ok(p.cumulativeAdmitted >= prev.cumulativeAdmitted);
+    }
+  }
+});
+
+test('Admin-controlled campus module rollout gates attendance capture by date, supports hidden/enabled overrides, and logs audit history', () => {
+  const fixedDate = new Date('2026-12-10T12:00:00Z');
+  const todayIso = '2026-12-10';
+  let state = createSeedState(fixedDate);
+
+  const sampleStudent = state.records.find(
+    (r) => !r.recompra && !r.absent && r.campus === 'ECATEPEC' && r.status !== 'Baja',
+  )!;
+
+  // By default, all campus modules open on seed reference date
+  assert.equal(isCampusModuleActive(state.campusModules, 'attendance', 'director', todayIso), true);
+  assert.equal(
+    isEligibleForCapture(state.calendarRules, sampleStudent, 'Inicio de clases', 'director', todayIso, state.campusModules),
+    true,
+  );
+
+  // Schedule attendance for 2026-12-17 (+7 days) and hide tickets from campus
+  const payload = {
+    op: 'campusModules',
+    modules: {
+      attendance: { mode: 'scheduled', enableFrom: '2026-12-17' },
+      tickets: { mode: 'hidden', enableFrom: '2026-12-10' },
+    },
+    who: 'Administrador',
+    at: '2026-12-10T13:00:00Z',
+  };
+  assert.equal(isValidRoomPayload('settings', payload), true);
+  assert.equal(
+    isValidRoomPayload('settings', {
+      op: 'campusModules',
+      modules: { attendance: { mode: 'scheduled', enableFrom: 'invalid-date' } },
+    }),
+    false,
+  );
+
+  state = applyRoomEvent(state, { rev: 1, kind: 'settings', body: payload });
+
+  // Before opening date (2026-12-10): attendance is Programado (7 days left) and blocked for Director
+  const attBefore = evaluateCampusModule(state.campusModules, 'attendance', todayIso);
+  assert.equal(attBefore.status, 'Programado');
+  assert.equal(attBefore.enabled, false);
+  assert.equal(attBefore.visibleToCampus, true);
+  assert.equal(attBefore.daysUntil, 7);
+  assert.equal(isCampusModuleActive(state.campusModules, 'attendance', 'director', todayIso), false);
+  assert.equal(
+    isEligibleForCapture(state.calendarRules, sampleStudent, 'Inicio de clases', 'director', todayIso, state.campusModules),
+    false,
+  );
+  // Admin always retains access even when campus module is scheduled
+  assert.equal(isCampusModuleActive(state.campusModules, 'attendance', 'admin', todayIso), true);
+  assert.equal(
+    isEligibleForCapture(state.calendarRules, sampleStudent, 'Inicio de clases', 'admin', todayIso, state.campusModules),
+    true,
+  );
+
+  // Hidden module disappears from Director navigation, stays visible to Admin
+  assert.equal(isCampusPageVisible(state.campusModules, 'tickets', 'director', todayIso), false);
+  assert.equal(isCampusPageVisible(state.campusModules, 'tickets', 'admin', todayIso), true);
+
+  // Nav badges suppressed for Director on gated modules (attendance & tickets), preserved for Postventa
+  const dirBadges = computeNavBadges(state, 'director', 'Inicio de clases', '', todayIso);
+  assert.equal(dirBadges.attendance, undefined);
+  assert.equal(dirBadges.tickets, undefined);
+  assert.ok((dirBadges.postventa ?? 0) > 0);
+
+  // On opening date (2026-12-17): attendance automatically activates for Director
+  const attOnDay = evaluateCampusModule(state.campusModules, 'attendance', '2026-12-17');
+  assert.equal(attOnDay.status, 'Activo');
+  assert.equal(attOnDay.enabled, true);
+  assert.equal(
+    isEligibleForCapture(state.calendarRules, sampleStudent, 'Inicio de clases', 'director', '2026-12-17', state.campusModules),
+    true,
+  );
+
+  // Audit log entry recorded
+  assert.ok(state.fieldChanges.some((c) => c.action === 'Módulos campus actualizados'));
 });
 
 
